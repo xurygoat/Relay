@@ -1,0 +1,14 @@
+{
+  "name": "relay-squelette",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Squelette jetable du moteur de Relay, pilote par un agent simule",
+  "type": "module",
+  "engines": { "node": ">=22.18" },
+  "scripts": {
+    "demo": "node src/demo.ts",
+    "test": "node --test test/*.test.ts",
+    "types": "tsc --noEmit"
+  },
+  "devDependencies": { "@types/node": "^22.0.0", "typescript": "^5.8.0" }
+}

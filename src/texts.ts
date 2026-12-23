@@ -1,0 +1,65 @@
+// Tous les textes montrés à l'utilisateur sont ici, pour pouvoir ajouter d'autres langues.
+import type { TaskState } from "./types.ts";
+
+export const STATES: Record<TaskState, string> = {
+  draft: "brouillon", ready: "prête", running: "en cours", to_verify: "à vérifier",
+  awaiting_approval: "en attente de validation", validated: "validée", blocked: "bloquée",
+  paused: "en pause", interrupted: "interrompue", uncertain: "incertaine",
+  failed: "échouée", cancelled: "annulée",
+};
+
+export const TEXTS = {
+  // Permissions
+  read_ok: "Lecture dans la copie de travail",
+  in_contract: "Prévu par le contrat",
+  manual_mode: "Mode manuel : X accepte chaque action",
+  outside: "La cible est hors de la copie de travail",
+  secret: "La cible ressemble à un secret",
+  always_ask: "Cette action demande toujours l'accord de X",
+  out_of_scope: "Hors du périmètre du contrat : il faut une nouvelle version acceptée par X",
+  no_right: "Ce droit n'est pas dans le contrat",
+  self_rights: "Un agent ne peut pas changer ses propres droits",
+  review_read_only: "Un vérificateur peut seulement lire",
+  bad_path: "Chemin invalide",
+  unverified_protection: "Protection partielle : ce programme pourrait toucher au reste de l'ordinateur",
+  stopping: "Arrêt demandé : aucune nouvelle action",
+  refused_by_user: "Refusé par X",
+  accepted_by_user: "Accepté par X",
+  // Lancement
+  user_only: "Seul X peut faire cela",
+  unknown_task: "Tâche inconnue",
+  unknown_action: "Cette demande n'attend pas de réponse",
+  incomplete: "Contrat incomplet",
+  not_accepted: "X n'a pas accepté la dernière version du contrat",
+  bad_state: "Impossible dans cet état",
+  already_running: "Un agent travaille déjà sur cette tâche",
+  deps: "Une dépendance n'est pas validée",
+  engine_paused: "Relay est en pause",
+  manual_launch: "En mode manuel, X accepte chaque lancement",
+  cap: "Plafond local atteint : aucun nouveau lancement",
+  no_adapter: "Outil inconnu",
+  protection: "La protection demandée n'a pas pu être vérifiée",
+  program_alive: "Le programme de l'agent semble encore actif",
+  stale: "Les fichiers ont changé depuis la vérification : la preuve est obsolète",
+  cycle: "Les dépendances tournent en rond",
+  // Raisons d'état
+  created: "Contrat à compléter ou à accepter",
+  accepted: "Contrat accepté",
+  launched: "Agent lancé",
+  work_done: "L'agent a fini, le résultat reste à vérifier",
+  verified: "Les vérifications possibles sont faites, X doit décider",
+  needs_review: "Un second agent doit vérifier cette tâche risquée",
+  check_failed: "Une vérification a échoué",
+  review_failed: "Le vérificateur a refusé le résultat",
+  approved: "Validée par X pour cette version exacte",
+  rejected: "Refusée par X, à corriger",
+  scope_broken: "Des fichiers ont changé hors du périmètre",
+  agent_failed: "L'agent a signalé un échec",
+  stopped: "Arrêtée à un point sûr",
+  interrupted: "Arrêt connu : on sait ce qui est fait",
+  uncertain: "Une action a peut-être déjà été faite",
+  protocol: "L'agent n'a pas respecté le protocole",
+  resolved: "X a précisé ce qui s'est passé",
+  cancelled: "Annulée par X",
+} as const;
+export type TextCode = keyof typeof TEXTS;
