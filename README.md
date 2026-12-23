@@ -58,7 +58,7 @@ Relay garde ses données dans `%LOCALAPPDATA%\Relay`.
 ## Limites
 
 - Relay peut lancer les tests prévus dans le plan, dans une copie jetable. Sous Windows, avec Codex installé, il essaie d'abord de les isoler : pas d'Internet, pas de lecture ni d'écriture hors de la copie. En automatique, un test part seul seulement si cet essai vient de réussir. Sinon Relay te demande, et dit pourquoi. Sans isolation, un test peut toucher au reste du PC.
-- Pendant un test, sa copie peut se trouver dans le dossier `.relay` de ton profil Windows. Relay la retire ensuite. Un dossier `node_modules` est relié à celui de ton projet, les autres dépendances ne le sont pas.
+- Pendant un test, sa copie peut se trouver dans le dossier `.relay-essais` de ton profil Windows. Relay la retire ensuite. Un dossier `node_modules` est relié à celui de ton projet, les autres dépendances ne le sont pas.
 - Les échanges entre agents et les demandes en phrases libres sont testés avec de faux modèles seulement.
 - Les points de retour demandent Git. Sans lui, le reste fonctionne. Le terminal demande Windows.
 - Projet limité à 20 000 fichiers et 500 Mo, sans compter `.git` et `node_modules`.

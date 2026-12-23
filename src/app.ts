@@ -175,7 +175,7 @@ export class App {
         // Sous Linux, le groupe de processus de l'agent suffit pour le développement.
         ...(process.platform === "win32" ? {
           attach: (pid: number, at: number) => this.attach(pid, at),
-          openCheckSandbox: async () => openIsolatedLaunch(await (this.jobs ??= openJobs()), this.root),
+          openCheckSandbox: async (dependencyDir) => openIsolatedLaunch(await (this.jobs ??= openJobs()), this.root, dependencyDir),
         } : {}),
         checkAddress: () => this.config.address ?? PROBE_ADDRESS,
         ...(movedFrom ? { movedFrom } : {}),

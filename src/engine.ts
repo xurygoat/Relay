@@ -113,7 +113,7 @@ export interface Options {
   /** La suite peut partir après un test du projet ou la fermeture d'un ancien collègue. */
   onChecks?: () => void;
   checkAddress?: () => string;
-  openCheckSandbox?: () => CheckSandbox | Promise<CheckSandbox>;
+  openCheckSandbox?: (dependencyDir?: string) => CheckSandbox | Promise<CheckSandbox>;
   checkLauncher?: CheckLaunch;
   /** X a indiqué où se trouve maintenant un dossier déplacé. */
   movedFrom?: string;
@@ -1391,6 +1391,11 @@ export class Engine {
     if (!pending.length || this.contract(t).protection === "isolated") return [];
     const fresh = this.freshEvidence(t);
     return pending.flatMap(({ index, proof }) => {
+      const probe = this.events.findLast((e) => e.type === "check.isolation" && e.data.taskId === t.id
+        && e.data.index === index && e.data.contractVersion === t.acceptedVersion);
+      if (probe?.data.confirmWithoutIsolation && probe.data.confirmWithoutIsolation === this.checkAttempt(t)) {
+        return [{ index, checkId: probe.data.checkId as string, label: proof.label }];
+      }
       // Un test qui attend le réseau peut aussi finir par dépasser son délai, sans résultat.
       const found = fresh.findLast((e) => e.kind === "check" && e.proofIndex === index);
       if (!found || found.ok) return [];
@@ -1457,8 +1462,9 @@ export class Engine {
         const checkId = randomUUID(), copy = path.join(checksDir(this.opt.dataDir), checkId);
         const { label } = proof, snap = snapshot(dir);
         const data = { taskId, checkId, index, label, contractVersion: t.acceptedVersion, address };
-        const isolation = (level: CheckIsolation["level"], reason: string) => this.record("check.isolation", ENGINE, {
+        const isolation = (level: CheckIsolation["level"], reason: string, needsConsent?: true) => this.record("check.isolation", ENGINE, {
           ...data, level, reason, ...(signal.aborted ? { interruptedAttempt: attempt } : {}),
+          ...(needsConsent ? { confirmWithoutIsolation: attempt } : {}),
         });
         let ran = false;
         try {
@@ -1466,14 +1472,14 @@ export class Engine {
           signal.throwIfAborted();
           checkCopy(dir, this.opt.projectDir, copy);
           const verdict = withoutIsolation ? { reason: "Relance sans isolation demandée par X." }
-            : await probeCheckIsolation(proof, copy, address, signal, normal, this.opt.openCheckSandbox);
+            : await probeCheckIsolation(proof, copy, address, signal, normal, this.opt.openCheckSandbox, this.opt.projectDir);
           signal.throwIfAborted();
           if (address !== this.checkAddress()) {
             isolation("bloqué", "L’adresse d’essai a changé pendant la vérification.");
             break;
           }
-          if (!verdict.launch && (required || actor.kind === "engine")) {
-            isolation("bloqué", `${verdict.reason} ${required ? "Ce contrat exige l’isolation." : "À toi de lancer ce test sans isolation."}`);
+          if (!verdict.launch && (required || actor.kind === "engine" || verdict.needsConsent)) {
+            isolation("bloqué", `${verdict.reason} ${required ? "Ce contrat exige l’isolation." : "À toi de lancer ce test sans isolation."}`, verdict.needsConsent);
             continue;
           }
           const level = verdict.launch ? "isolé" : "sans isolation";
@@ -1596,10 +1602,14 @@ export class Engine {
     if (t.applied && !t.applied.done && t.applied.files.some((f) => fileHash(path.join(this.opt.projectDir, f.path)) !== f.before)) {
       throw new Refused("bad_state", "Une écriture dans le projet n'est pas finie : approuve encore pour la terminer.");
     }
-    if (t.applied && !t.applied.done) clearWriteReceipts(this.opt.projectDir, this.backupDir(taskId), t.applied.files);
+    const kept = t.applied && !t.applied.done
+      ? clearWriteReceipts(this.opt.projectDir, this.backupDir(taskId), t.applied.files) : [];
     const dir = this.workspace(taskId);
     if (fs.existsSync(dir)) fs.renameSync(dir, `${dir}.ancienne-${Date.now()}`);
-    this.record("workspace.reset", actor, { taskId }, { taskId, to: "ready", reason: TEXTS.restarted });
+    const reason = kept.length
+      ? `${TEXTS.restarted} Fichiers conservés après l’écriture interrompue. Tu peux les retrouver ici : ${kept.join(", ")}.`
+      : TEXTS.restarted;
+    this.record("workspace.reset", actor, { taskId }, { taskId, to: "ready", reason });
   }
 
   // --- Points de retour -----------------------------------------------------

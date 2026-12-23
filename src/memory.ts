@@ -349,6 +349,7 @@ export class Memoire {
       } catch (e) {
         // Après l’installation, la reprise réessaiera le rangement si un fichier est verrouillé.
         if (!installe || !estVerrou(e)) throw e;
+        conflit = true;
       }
     }
     return installe && !conflit;

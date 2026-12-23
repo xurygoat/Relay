@@ -34,18 +34,18 @@ export interface CheckSandbox {
 
 /**
  * Où vont les copies jetables. Sous Windows, un programme isolé ne peut pas lire le chemin d'AppData, et Node refuse
- * alors de lancer le moindre fichier : ces copies vont dans « .relay », dans le dossier personnel, le temps du test.
+ * alors de lancer le moindre fichier : ces copies vont dans « .relay-essais », dans le dossier personnel, le temps du test.
  */
 export function checksDir(dataDir: string): string {
   if (process.platform !== "win32" || !/[\\/]AppData([\\/]|$)/i.test(path.resolve(dataDir))) return path.join(dataDir, "essais");
-  return path.join(homedir(), ".relay", "essais", createHash("sha256").update(path.resolve(dataDir).toLowerCase()).digest("hex").slice(0, 16));
+  return path.join(homedir(), ".relay-essais", createHash("sha256").update(path.resolve(dataDir).toLowerCase()).digest("hex").slice(0, 16));
 }
 
 /** Ne laisse pas de dossier vide dans le dossier personnel de X. */
 export function tidyChecksDir(dataDir: string) {
-  let dir = checksDir(dataDir);
+  const dir = checksDir(dataDir);
   if (dir === path.join(dataDir, "essais")) return;
-  try { for (let i = 0; i < 3; i++, dir = path.dirname(dir)) fs.rmdirSync(dir); } catch { /* absent, ou encore utilisé */ }
+  try { fs.rmdirSync(dir); fs.rmdirSync(path.dirname(dir)); } catch { /* absent, ou encore utilisé */ }
 }
 
 // Ouvrir un fichier existant en lecture-écriture teste le droit sans changer son contenu.
@@ -75,10 +75,22 @@ const probeScript = `
   socket.once("error", error => { if (denied(error)) report.internet = "bloqué"; finish(); });
 `;
 
-function dependencySample(copy: string): [string, string] {
+function dependencyDirectory(copy: string, project?: string): string | undefined {
+  const source = project && fs.lstatSync(path.join(project, "node_modules"), { throwIfNoEntry: false });
+  if (source && !source.isDirectory()) throw new Error("Le node_modules du projet est un lien ou n’est pas un dossier.");
   const link = path.join(copy, "node_modules");
-  if (!fs.lstatSync(link, { throwIfNoEntry: false })) return ["", ""];
-  const real = fs.realpathSync.native(link);
+  const entry = fs.lstatSync(link, { throwIfNoEntry: false });
+  if (!entry) return;
+  if (project && source && entry.isSymbolicLink()) {
+    const expected = path.join(fs.realpathSync.native(project), "node_modules");
+    const real = fs.realpathSync.native(link);
+    if (!path.relative(expected, real)) return real;
+  }
+  throw new Error("Le lien node_modules de la copie ne mène pas au dossier du projet.");
+}
+
+function dependencySample(copy: string, real?: string): [string, string] {
+  if (!real) return ["", ""];
   const entries = fs.readdirSync(real, { withFileTypes: true });
   const file = entries.find((entry) => entry.isFile())?.name ?? entries
     .filter((entry) => entry.isDirectory())
@@ -89,7 +101,7 @@ function dependencySample(copy: string): [string, string] {
     .map((dir) => path.join(dir, "package.json"))
     .find((file) => fs.lstatSync(path.join(real, file), { throwIfNoEntry: false })?.isFile());
   if (!file) throw new Error("Aucun fichier témoin dans node_modules.");
-  return [path.join(link, file), path.join(real, file)];
+  return [path.join(copy, "node_modules", file), path.join(real, file)];
 }
 
 async function probeProcess(start: () => ReturnType<CheckLaunch>, signal: AbortSignal) {
@@ -137,23 +149,36 @@ async function probeProcess(start: () => ReturnType<CheckLaunch>, signal: AbortS
 /** Une sonde par lancement, dans la même copie et avec le profil du programme résolu. */
 export async function probeCheckIsolation(
   spec: CommandProof, copy: string, address: string, signal: AbortSignal, control: CheckLaunch,
-  open?: () => CheckSandbox | Promise<CheckSandbox>,
-): Promise<{ reason: string; launch?: CheckLaunch }> {
+  open?: (dependencyDir?: string) => CheckSandbox | Promise<CheckSandbox>, project?: string,
+): Promise<{ reason: string; launch?: CheckLaunch; needsConsent?: true }> {
   signal.throwIfAborted();
+  let dependencyDir: string | undefined;
+  try { dependencyDir = dependencyDirectory(copy, project); }
+  catch (error) { return { reason: (error as Error).message, needsConsent: true }; }
   if (!isAddress(address)) return { reason: "L’adresse d’essai est vide ou invalide." };
   if (!open) return { reason: "Le lanceur isolé est indisponible." };
   const [host, port] = address.split(":") as [string, string];
   const [file] = resolveCheckCommand(spec, copy);
   let sandbox: CheckSandbox, profile: string, isolated: ReturnType<CheckSandbox["prepareProbe"]>;
   let dependencies: [string, string];
+  function checkDependencyDirectory() {
+    if (dependencyDirectory(copy, project) !== dependencyDir) {
+      throw new Error("Le lien node_modules a changé depuis la sonde.");
+    }
+  }
+  function dependencyProblem() {
+    try { checkDependencyDirectory(); }
+    catch (error) { return { reason: (error as Error).message, needsConsent: true as const }; }
+  }
   try {
-    dependencies = dependencySample(copy);
-    sandbox = await open();
+    dependencies = dependencySample(copy, dependencyDir);
+    sandbox = await open(dependencyDir);
     signal.throwIfAborted();
+    checkDependencyDirectory();
     profile = sandbox.profile(file, copy);
     isolated = sandbox.prepareProbe(file, copy);
   } catch (error) {
-    return { reason: (error as Error).message };
+    return dependencyProblem() ?? { reason: (error as Error).message };
   }
 
   const outside = fs.mkdtempSync(path.join(path.dirname(copy), ".relay-sonde-"));
@@ -172,6 +197,8 @@ export async function probeCheckIsolation(
       return { report, inside: fs.existsSync(inner), outside: fs.existsSync(outer) };
     };
     const normal = await measure("temoin", host, (args) => control(process.execPath, args, { cwd: copy, env: cleanEnv(), shell: false }));
+    const normalProblem = dependencyProblem();
+    if (normalProblem) return normalProblem;
     if (!normal.report) return { reason: "Le témoin sans isolation n’a pas rendu de résultat." };
     const ip = normal.report.internet;
     if (typeof ip !== "string" || !isIP(ip)) return { reason: "Le témoin sans isolation n’a pas atteint l’adresse d’essai." };
@@ -182,6 +209,8 @@ export async function probeCheckIsolation(
     }
     if (!depOk(normal.report, "permis")) return { reason: "Le témoin sans isolation n’a pas pu contrôler node_modules." };
     const result = await measure("isole", ip, isolated);
+    const isolatedProblem = dependencyProblem();
+    if (isolatedProblem) return isolatedProblem;
     if (!result.report) return { reason: "La sonde isolée n’a pas rendu de résultat." };
     if (!result.inside || result.report.inside !== "permis") return { reason: "L’accès du programme isolé à la copie n’a pas été vérifié." };
     if (result.outside || result.report.read !== "bloqué" || result.report.write !== "bloqué") {
@@ -192,11 +221,11 @@ export async function probeCheckIsolation(
     return {
       reason: `Isolation vérifiée avec ${sandbox.version}.`,
       launch(program, args, options) {
+        checkDependencyDirectory();
         if (program !== file || options.cwd !== copy || sandbox.profile(program, copy) !== profile) {
           throw new Error("Le profil du programme a changé depuis la sonde.");
         }
-        if (dependencies[0] ? fs.realpathSync.native(dependencies[0]) !== dependencies[1]
-          : fs.lstatSync(path.join(copy, "node_modules"), { throwIfNoEntry: false })) {
+        if (dependencies[0] && fs.realpathSync.native(dependencies[0]) !== dependencies[1]) {
           throw new Error("Le lien node_modules a changé depuis la sonde.");
         }
         return sandbox.launch(program, args, options);

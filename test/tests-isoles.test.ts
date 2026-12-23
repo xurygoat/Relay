@@ -215,13 +215,17 @@ test("un refus non observé de lecture, d’écriture ou de réseau bloque le la
 test("node_modules : refuse un résultat sans lecture ou sans refus d’écriture", async (t) => {
   for (const [read, write, level] of [["permis", "bloqué", "isolé"], ["bloqué", "bloqué", "bloqué"], ["permis", "permis", "bloqué"]]) {
     await t.test(`${read}, ${write}`, async (t) => {
-      const { project } = fixture(t);
+      const { project, data } = fixture(t);
       const mock = fake();
+      const copy = path.join(data, "copie jetable");
+      fs.mkdirSync(data);
+      t.after(() => dropCheckCopy(copy));
       fs.mkdirSync(path.join(project, "node_modules", "dépendance"), { recursive: true });
       fs.writeFileSync(path.join(project, "node_modules", "dépendance", "package.json"), "{}");
       mock.config.depsRead = read!;
       mock.config.depsWrite = write!;
-      const verdict = await probeCheckIsolation(proof, project, address, t.signal, mock.control, mock.open);
+      checkCopy(project, project, copy);
+      const verdict = await probeCheckIsolation(proof, copy, address, t.signal, mock.control, mock.open, project);
       assert.equal(!!verdict.launch, level === "isolé", verdict.reason);
       if (!verdict.launch) assert.match(verdict.reason, /lecture seule de node_modules/);
       assert.deepEqual(mock.kinds(), ["témoin", "sonde"]);
@@ -339,7 +343,7 @@ test("MXC réel : sonde puis lancement du même programme", {
     fs.writeFileSync(path.join(dep, "index.js"), "module.exports = 1;");
     checkCopy(project, project, copy);
     const verdict = await probeCheckIsolation(proof, copy, process.env.RELAY_TEST_PROBE_ADDRESS ?? PROBE_ADDRESS, t.signal,
-      launcher((pid, at) => jobs.attach(pid, at)), () => openIsolatedLaunch(jobs, data));
+      launcher((pid, at) => jobs.attach(pid, at)), (deps) => openIsolatedLaunch(jobs, data, deps), project);
     assert.ok(verdict.launch, verdict.reason);
     const result = await runCheck(proof, { workspace: copy, launch: verdict.launch, signal: t.signal, disposable: true });
     assert.equal(result.ok, true, result.detail + "\n" + result.output);

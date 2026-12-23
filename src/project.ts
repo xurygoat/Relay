@@ -81,6 +81,7 @@ function finishRemoval(receiptFile: string, receipt: WriteReceipt, target: strin
 }
 
 export function clearWriteReceipts(project: string, backup: string, files: FileChange[]) {
+  const kept: string[] = [];
   for (const f of files) {
     const receiptFile = receiptPath(backup, f.path);
     const receipt = receiptAt(receiptFile, f);
@@ -89,10 +90,24 @@ export function clearWriteReceipts(project: string, backup: string, files: FileC
       if (relativeInside(project, realTarget(path.dirname(target))) === null) {
         throw new Error("Le dossier du fichier est sorti du projet : " + f.path);
       }
-      finishRemoval(receiptFile, receipt, target);
+      const tmp = path.join(path.dirname(target), receipt.removed);
+      const archive = path.join(`${backup}.fichiers-retrouvés`, receipt.removed);
+      if (fs.lstatSync(tmp, { throwIfNoEntry: false })?.isFile() && !fs.existsSync(archive)) {
+        fs.mkdirSync(path.dirname(archive), { recursive: true });
+        try {
+          // Un éditeur peut encore écrire dans ce fichier. Le déplacer conserve son contenu.
+          fs.renameSync(tmp, archive);
+        } catch (e) {
+          const code = (e as NodeJS.ErrnoException).code;
+          if (!["EBUSY", "EPERM", "EACCES", "EXDEV", "ENOENT"].includes(code ?? "")) throw e;
+        }
+      }
+      if (fs.existsSync(archive)) kept.push(archive);
+      if (fs.lstatSync(tmp, { throwIfNoEntry: false })) kept.push(tmp);
     }
     fs.rmSync(receiptFile, { force: true });
   }
+  return kept;
 }
 
 export function applyFiles(project: string, workspace: string, backup: string, files: FileChange[]) {

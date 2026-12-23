@@ -34,14 +34,18 @@ export async function serve(app: App, extra: Extra, port = 0): Promise<{ url: st
       if (!m.text) direct.delete(m.run);
       else {
         const before = direct.get(m.run) ?? "";
-        const text = m.text.slice(0, MAX_DIRECT - before.length);
-        if (!text) return;
-        direct.set(m.run, before + text);
-        m = { ...m, text };
+        if (before.length <= MAX_DIRECT) {
+          const room = MAX_DIRECT - before.length;
+          direct.set(m.run, before + m.text.slice(0, room) + (m.text.length > room ? "…" : ""));
+        }
       }
     }
     const data = frame(m);
-    for (const c of clients) c.write(data);
+    for (const c of clients) {
+      // Une page qui ne lit plus ne doit pas accumuler tous les fragments en mémoire.
+      if (c.writableLength > MAX_BODY) c.destroy();
+      else c.write(data);
+    }
   };
   const expected = Buffer.from(token);
 

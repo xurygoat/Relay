@@ -82,14 +82,16 @@ function readDirectories(workspace: string, program: string, node: string, prote
 }
 
 /** Relay relie les dépendances du projet à la copie : elles sont lisibles, sans ouvrir le reste du projet. */
-function dependencies(workspace: string, protectedDirs: string[]): string[] {
+function dependencies(workspace: string, protectedDirs: string[], expected?: string): string[] {
   const link = path.join(workspace, "node_modules");
-  if (!lstatSync(link, { throwIfNoEntry: false })?.isSymbolicLink()) return [];
+  const entry = lstatSync(link, { throwIfNoEntry: false });
+  if (!entry && !expected) return [];
+  if (!expected || !entry?.isSymbolicLink()) throw unavailable("Le lien node_modules de la copie a changé.");
   const real = directory(link);
-  if (path.basename(real).toLowerCase() !== "node_modules" || protectedDirs.some(dir => inDir(real, dir))) {
-    throw unavailable("Le lien node_modules mène à un dossier interdit.");
+  if (path.relative(expected, real) || protectedDirs.some(dir => inDir(real, dir))) {
+    throw unavailable("Le lien node_modules ne mène plus au dossier autorisé.");
   }
-  return [real];
+  return [expected];
 }
 
 interface LaunchOptions {
@@ -118,7 +120,7 @@ const inside = `
   child.once("exit", code => { process.exitCode = code ?? 1; });
 `;
 
-export function openIsolatedLaunch(jobs: Jobs, relayData: string) {
+export function openIsolatedLaunch(jobs: Jobs, relayData: string, dependencyDir?: string) {
   if (process.platform !== "win32") throw unavailable("MXC est réservé à Windows.");
   const found = findCodex();
   if (!found) throw unavailable("Codex est introuvable.");
@@ -154,7 +156,7 @@ export function openIsolatedLaunch(jobs: Jobs, relayData: string) {
       const program = executable(file, workspace);
       return { workspace, program, reads: [
         ...readDirectories(workspace, program, node, protectedDirs),
-        ...dependencies(workspace, protectedDirs),
+        ...dependencies(workspace, protectedDirs, dependencyDir),
       ] };
     } catch (error) {
       if (error instanceof Error && error.message.startsWith("Isolement non disponible.")) throw error;

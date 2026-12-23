@@ -4,6 +4,22 @@ Chaque version reste dans [sa branche](https://github.com/xurygoat/Relay/branche
 
 > **Versions 0.1.0 à 0.3.0 :** lance les tests seulement avec `npm test`. La commande `node --test` seule peut aussi lancer un essai avec un vrai modèle, qui utilise ton quota Claude. Corrigé dans la 0.3.1.
 
+## v0.6.1 : Cinq petits défauts corrigés
+
+- Un `node_modules` qui est un lien vers un autre dossier n'est plus ouvert aux tests isolés. Relay explique pourquoi, et demande avant de lancer le test sans isolation.
+- Mémoire : si Windows refuse de ranger une modification faite au même moment, Relay annonce un conflit au lieu d'un succès. La modification est gardée.
+- « Recommencer » fonctionne après une approbation coupée. Les fichiers déplacés sont gardés, et Relay dit où.
+- Le texte en direct d'une réponse continue après 20 000 caractères.
+- Les copies temporaires des tests isolés ont leur propre dossier, retiré après chaque test.
+- Testé sous Windows, isolation réelle comprise : 522 tests, 521 réussis, aucun échec, 1 ignoré (liens symboliques). Les agents y sont simulés ou utilisent de faux modèles.
+
+Limites connues :
+
+- La collaboration n'a pas été essayée avec de vrais modèles.
+- Une ligne de code comme `connectionString = config.database` est masquée à l'affichage, même sans secret.
+- Un projet placé dans AppData, ou un dossier `node_modules` vide, n'a pas d'isolation prouvée : Relay demande avant de lancer le test.
+- Une version plus ancienne que la 0.6 ne peut pas relire les données créées par celle-ci : garder une copie du dossier de données avant de changer de version.
+
 ## v0.6.0 : Les tests du projet isolés du reste du PC
 
 - Sous Windows, avec Codex installé, Relay isole les tests du projet : pas d'Internet, pas de lecture ni d'écriture hors de leur copie, sauf la lecture des dépendances. Il vérifie cette isolation avant chaque lancement.
