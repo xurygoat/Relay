@@ -35,7 +35,7 @@ import { lastJson } from "./prompts.ts";
 import { readCall, readOpinion, readRuling, noteText, replyBriefing, REPLY_MS, ROUNDS, TALK, toAgent, type Colleagues, type ReplyAs } from "./exchange.ts";
 import { cleanEnv, isAlive, killTree } from "./process.ts";
 import type { Job } from "./job.ts";
-import { checkCopy, checksDir, dropCheckCopy, launcher, probeCheckIsolation, tidyChecksDir, type CheckIsolation, type CheckSandbox } from "./checks.ts";
+import { appDataNote, checkCopy, checksDir, dropCheckCopy, launcher, probeCheckIsolation, tidyChecksDir, type CheckIsolation, type CheckSandbox } from "./checks.ts";
 import { runCheck, type CheckLaunch } from "./check-runner.ts";
 import { PROBE_ADDRESS } from "./codex.ts";
 import { evidenceView, type CommandProof } from "./evidence.ts";
@@ -1517,7 +1517,7 @@ export class Engine {
           }
           // Le code testé vient d'un agent : sans isolation, il aurait tous les droits de X. Seul un accord exprès le permet.
           if (!verdict.launch && !withoutIsolation) {
-            isolation("bloqué", `${verdict.reason} ${required ? "Ce contrat exige l’isolation." : "Sans isolation, il aurait tous tes droits sur ce PC. À toi de lancer ce test sans isolation."}`, required ? undefined : true);
+            isolation("bloqué", `${verdict.reason}${appDataNote(this.opt.projectDir)} ${required ? "Ce contrat exige l’isolation." : "Sans isolation, il aurait tous tes droits sur ce PC. À toi de lancer ce test sans isolation."}`, required ? undefined : true);
             continue;
           }
           const level = verdict.launch ? "isolé" : "sans isolation";
@@ -1639,6 +1639,14 @@ export class Engine {
     return t;
   }
 
+  /** Une coupure pendant l'approbation a pu laisser une partie des fichiers dans le projet. La tâche ne les oublie jamais en silence. */
+  private halfApplied(t: Task) {
+    if (!t.applied || t.applied.done || !t.applied.files.some((f) => fileHash(path.join(this.opt.projectDir, f.path)) !== f.before)) return;
+    throw new Refused("bad_state", checkTargets(this.opt.projectDir, this.changes(t.id))
+      ? "Une écriture dans le projet n'est pas finie, et un fichier a changé depuis. Tu peux seulement annuler la tâche : Relay te dira quels fichiers restent dans ton projet."
+      : "Une écriture dans le projet n'est pas finie : approuve encore pour la terminer.");
+  }
+
   /** Repart du projet actuel. L'ancienne copie est gardée à côté. */
   restart(actor: Actor, taskId: string) {
     this.userOnly(actor);
@@ -1646,9 +1654,7 @@ export class Engine {
     if (this.checking.has(taskId)) throw this.refuse("checking");
     if (this.restoring(taskId)) throw this.refuse("restoring");
     if (t.activeRun || this.launching.has(taskId) || t.acceptedVersion === 0 || t.state === "ready" || !canMove(t.state, "ready")) throw this.refuse("bad_state");
-    if (t.applied && !t.applied.done && t.applied.files.some((f) => fileHash(path.join(this.opt.projectDir, f.path)) !== f.before)) {
-      throw new Refused("bad_state", "Une écriture dans le projet n'est pas finie : approuve encore pour la terminer.");
-    }
+    this.halfApplied(t);
     const kept = t.applied && !t.applied.done
       ? clearWriteReceipts(this.opt.projectDir, this.backupDir(taskId), t.applied.files) : [];
     const dir = this.workspace(taskId);
@@ -1783,6 +1789,7 @@ export class Engine {
   reject(actor: Actor, taskId: string, comment: string) {
     this.userOnly(actor);
     if (this.task(taskId).state !== "awaiting_approval") throw this.refuse("bad_state");
+    this.halfApplied(this.task(taskId));
     this.record("result.rejected", actor, { taskId, comment }, { taskId, to: "ready", reason: TEXTS.rejected });
   }
 
@@ -1791,7 +1798,12 @@ export class Engine {
     const t = this.task(taskId);
     if (this.checking.has(taskId)) throw this.refuse("checking");
     if (t.activeRun || this.launching.has(taskId) || !canMove(t.state, "cancelled")) throw this.refuse("bad_state");
-    this.record("task.changed", actor, { taskId }, { taskId, to: "cancelled", reason: TEXTS.cancelled });
+    // Si l'écriture ne peut plus être terminée, annuler reste la seule sortie : X sait alors ce qui reste.
+    const stuck = !!t.applied && !t.applied.done && !!checkTargets(this.opt.projectDir, this.changes(taskId));
+    if (!stuck) this.halfApplied(t);
+    const left = stuck ? t.applied!.files.filter((f) => fileHash(path.join(this.opt.projectDir, f.path)) !== f.before).map((f) => f.path) : [];
+    const reason = left.length ? `${TEXTS.cancelled}. L'écriture n'était pas finie : ces fichiers ne sont plus comme avant la tâche dans ton projet : ${left.join(", ")}.` : TEXTS.cancelled;
+    this.record("task.changed", actor, { taskId }, { taskId, to: "cancelled", reason });
   }
 
   /** Passe à la validation de X si les preuves suffisent. */

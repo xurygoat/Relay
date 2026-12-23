@@ -57,7 +57,7 @@ Relay garde ses données dans `%LOCALAPPDATA%\Relay`.
 
 ## Limites
 
-- Relay peut lancer les tests prévus dans le plan, dans une copie jetable. Sous Windows, avec Codex installé, il essaie d'abord de les isoler : pas d'Internet, pas de lecture ni d'écriture hors de la copie. En automatique, un test part seul seulement si cet essai vient de réussir. Sinon, même après un clic sur « Lancer les tests », Relay ne lance rien, dit pourquoi et propose « Relancer sans isolation ». Sans isolation, le code écrit par l'agent a tous tes droits sur le PC.
+- Relay peut lancer les tests prévus dans le plan, dans une copie jetable. Sous Windows, avec Codex installé, il essaie d'abord de les isoler : pas d'Internet, pas de lecture ni d'écriture hors de la copie. En automatique, un test part seul seulement si cet essai vient de réussir. Un projet placé dans AppData avec un dossier `node_modules` ne peut pas être isolé : Relay le dit, et il suffit de le déplacer. Sans preuve d'isolation, même après un clic sur « Lancer les tests », Relay ne lance rien, dit pourquoi et propose « Relancer sans isolation ». Sans isolation, le code écrit par l'agent a tous tes droits sur le PC.
 - Pendant un test, sa copie peut se trouver dans le dossier `.relay-essais` de ton profil Windows. Relay la retire ensuite. Un dossier `node_modules` est relié à celui de ton projet, les autres dépendances ne le sont pas.
 - Les échanges entre agents et les demandes en phrases libres sont testés avec de faux modèles seulement.
 - Les points de retour demandent Git. Sans lui, le reste fonctionne. Le terminal demande Windows.
@@ -67,6 +67,8 @@ Relay garde ses données dans `%LOCALAPPDATA%\Relay`.
 ## Développement
 
 `node --test test/*.test.ts` lance les tests. Ceux de Claude Code et de Codex utilisent les vrais programmes avec un faux modèle, sans quota. Ne lance pas `node --test` sans liste de fichiers. Les scripts de `essais-reels/` utilisent ton quota et exigent `--avec-quota`. `npm install`, puis `npm run types`, contrôle les types.
+
+Dans un dépôt Git, `npm run hook` active une vérification pour ce dépôt seulement : à chaque commit qui change du code, les types et tous les tests sont contrôlés dans une copie de ce qui va être enregistré. Un échec arrête le commit. Compter de une à sept minutes. Aucun quota n'est utilisé. `npm run relecture:oui` ajoute, après chaque commit, une relecture des changements par Codex. Elle est éteinte par défaut, car elle utilise ton forfait Codex. Elle est en lecture seule, avertit sans bloquer, et se saute à 70 % de la semaine. `npm run relecture:non` l'éteint.
 
 | Fichier | Rôle |
 |---|---|

@@ -123,15 +123,15 @@ async function run(m: Start) {
     // Une modification ou un échange à la fois : la suivante part toujours du vrai contenu.
     queue = queue.then(async () => {
       if (mine !== round || pending) return;
-      let parked = false;
+      let parked: Promise<boolean> | undefined;
       const work = (isTalk(q.tool) ? talk : change)(q.callId, q.tool, q.arguments).catch((e) => ({ ok: false, text: failed(e) }));
       pending = work.then((r) => r.text);
       pendingTool = q.tool;
       // Pendant une longue attente, Codex rappellerait son modèle sans arrêt : on l'arrête, et il reprendra avec la réponse.
-      const timer = setTimeout(() => { parked = true; void ask("turn/interrupt", { threadId: thread, turnId: turn }).catch(() => {}); }, m.parkMs ?? 20_000);
+      const timer = setTimeout(() => { parked = ask("turn/interrupt", { threadId: thread, turnId: turn }).then((x) => !x.error, () => false); }, m.parkMs ?? 20_000);
       const r = await work;
       clearTimeout(timer);
-      if (parked || mine !== round) return;
+      if ((await parked) || mine !== round) return;
       pending = undefined;
       // Un message de X arrivé pendant l'attente passe avant la suite.
       tell();

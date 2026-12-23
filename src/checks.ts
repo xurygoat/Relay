@@ -48,6 +48,12 @@ export function tidyChecksDir(dataDir: string) {
   try { fs.rmdirSync(dir); fs.rmdirSync(path.dirname(dir)); } catch { /* absent, ou encore utilisé */ }
 }
 
+/** Un programme isolé ne lit pas AppData, donc pas les dépendances d'un projet qui s'y trouve. Sans dépendances, la copie suffit. */
+export function appDataNote(project: string): string {
+  return /[\\/]AppData([\\/]|$)/i.test(path.resolve(project)) && fs.existsSync(path.join(project, "node_modules"))
+    ? " Les dépendances de ce projet (node_modules) sont dans AppData, un dossier que Windows ferme aux programmes isolés. Pour des tests isolés, déplace le projet hors d’AppData." : "";
+}
+
 // Ouvrir un fichier existant en lecture-écriture teste le droit sans changer son contenu.
 const probeScript = `
   const fs = require("node:fs");

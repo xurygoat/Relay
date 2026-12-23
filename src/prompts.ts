@@ -38,3 +38,15 @@ export function lastJson(text: string): any {
   }
   try { return JSON.parse(text.slice(text.indexOf("{"), text.lastIndexOf("}") + 1)); } catch { return undefined; }
 }
+
+/** Messages de X que cet écho de Claude prouve comme lus. La consigne de départ peut contenir les mêmes mots : elle ne prouve rien. */
+export function notesRead<N extends { text: string }>(notes: N[], echo: string, prompt: string): N[] {
+  let text = echo.replace(prompt, () => "");
+  // Un écho confirme un seul exemplaire de chaque message, même si X a écrit deux fois la même chose.
+  return notes.filter((n) => {
+    const at = text.indexOf(n.text);
+    if (at < 0) return false;
+    text = text.slice(0, at) + text.slice(at + n.text.length);
+    return true;
+  });
+}

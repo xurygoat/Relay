@@ -6,6 +6,26 @@ Chaque version reste dans [sa branche](https://github.com/xurygoat/Relay/branche
 >
 > **Versions 0.1.0 à 0.3.0 :** lance les tests seulement avec `npm test`. La commande `node --test` seule peut aussi lancer un essai avec un vrai modèle, qui utilise ton quota Claude.
 
+## v0.6.4 : Première version vérifiée avec de vrais agents
+
+- Un parcours complet a réussi avec les vrais Claude Code et Codex, sur un petit projet : plan, correction, tests isolés, relecture, refus, reprise, puis accord. Un seul passage.
+- Après une écriture coupée au milieu, « Refuser », « Annuler » et « Reprendre » ne laissent plus le projet à moitié changé sans le dire.
+- Seul le contenu approuvé peut entrer dans le projet, même si la copie de travail change au dernier moment. L'accord d'un commit ne vaut plus si Git enregistrerait autre chose que l'aperçu.
+- Un message envoyé à Claude ou à Codex pendant son travail n'est plus marqué comme lu par erreur, ni perdu quand Codex refuse de s'arrêter.
+- Une entrée de mémoire trop longue ne cache plus les suivantes. Un gros fichier secret, jamais copié, ne bloque plus un projet à cause de sa taille.
+- Chaque projet retrouve son onglet et sa tâche après une fermeture. La mesure du budget et le terminal ont aussi été contrôlés.
+- Pour développer Relay : `npm run hook` lance les types et les tests à chaque commit. `npm run relecture:oui` ajoute une relecture par Codex, éteinte par défaut car elle utilise le forfait Codex.
+- Testé sous Windows, isolation réelle comprise : 640 tests, 639 réussis, aucun échec, 1 ignoré (liens symboliques).
+
+Limites connues :
+
+- Les questions, les débats et les passations entre agents n'ont été essayés qu'en simulation.
+- Atlas ne propose pas de commande de test si le projet n'a pas de script `npm test`.
+- Un test relancé sans isolation a tous les droits de l'utilisateur sur le PC.
+- Un secret écrit dans un fichier au nom ordinaire est lu par les modèles.
+- Un projet placé dans AppData avec un dossier `node_modules` n'a pas d'isolation prouvée.
+- Une version plus ancienne que la 0.6 ne peut pas relire les données créées par celle-ci : garder une copie du dossier de données avant de changer de version.
+
 ## v0.6.2 : Sécurité renforcée, et modèle réglé pour chaque rôle
 
 - Sécurité, grave : un autre nom de Windows pour le dossier `.git` (`GIT~1`) permettait à un agent d'écrire dans ce dossier. C'est refusé, dans la copie comme dans le projet.

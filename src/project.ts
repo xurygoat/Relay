@@ -158,6 +158,8 @@ export function applyFiles(project: string, workspace: string, backup: string, f
       }
       finishRemoval(receiptFile, receipt, target);
     } else if (!put(path.join(workspace, f.path), target, (tmp) => {
+      // Seuls les octets approuvés entrent dans le projet.
+      if (fileHash(tmp) !== f.after) throw new Error(`Le fichier a changé : ${f.path}`);
       // L'identité du temporaire reste la même après le renommage.
       put(Buffer.from(JSON.stringify({ ...f, identity: identity(tmp) })), receiptFile);
       const current = fileHash(target);

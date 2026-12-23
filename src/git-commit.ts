@@ -312,7 +312,7 @@ function check(projectDir: string, files: FileChange[]): Checked {
     preview: {
       repo: repo.top, branch: repo.ref.slice("refs/heads/".length), already,
       files: take.map(({ change: f }) => ({ path: f.path, kind: f.before === null ? "nouveau" : f.after === null ? "supprimé" : "modifié" })),
-      version: sha(JSON.stringify([repo.top, repo.gitDir, repo.prefix, repo.ref, repo.head, take.map((t) => [t.path, t.change.before, t.change.after, t.mode])])),
+      version: sha(JSON.stringify([repo.top, repo.gitDir, repo.prefix, repo.ref, repo.head, take.map((t) => [t.path, t.change.before, t.change.after, t.mode, t.blob === null ? null : sha(t.blob)])])),
     },
   };
 }

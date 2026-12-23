@@ -11,7 +11,7 @@ import type { LaunchContext } from "./adapter.ts";
 import { diffText } from "./diff.ts";
 import { talkTools } from "./exchange.ts";
 import { realTarget } from "./paths.ts";
-import { lastJson, systemPrompt, userPrompt } from "./prompts.ts";
+import { lastJson, notesRead, systemPrompt, userPrompt } from "./prompts.ts";
 
 const send = (m: object) => {
   const line = Buffer.from(JSON.stringify(m) + "\n");
@@ -95,7 +95,8 @@ async function talk(m: LaunchContext & { exe: string }, pipe: string, session?: 
   let errors = "", started = false, over = false, hidden = false, live = "";
   p.stderr.on("data", (d) => { errors = (errors + d).slice(-1000); });
   const write = (content: string) => { p.stdin.write(JSON.stringify({ type: "user", message: { role: "user", content } }) + "\n"); };
-  write(userPrompt(m));
+  const prompt = userPrompt(m);
+  write(prompt);
   for (const n of notes) write(n.text);
   tell = write;
   const spent = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
@@ -134,15 +135,10 @@ async function talk(m: LaunchContext & { exe: string }, pipe: string, session?: 
       // Claude renvoie chaque message quand il le lit.
       if (e.isReplay) {
         const c = e.message?.content;
-        let text = typeof c === "string" ? c : (Array.isArray(c) ? c : []).map((b: any) => b.text ?? "").join("");
-        // Un écho confirme un seul exemplaire de chaque message, même si X a écrit deux fois la même chose.
-        notes = notes.filter((n) => {
-          const at = text.indexOf(n.text);
-          if (at < 0) return true;
-          text = text.slice(0, at) + text.slice(at + n.text.length);
-          send({ t: "noted", id: n.id });
-          return false;
-        });
+        const text = typeof c === "string" ? c : (Array.isArray(c) ? c : []).map((b: any) => b.text ?? "").join("");
+        const read = notesRead(notes, text, prompt);
+        notes = notes.filter((n) => !read.includes(n));
+        for (const n of read) send({ t: "noted", id: n.id });
       }
       for (const b of Array.isArray(e.message?.content) ? e.message.content : []) {
         if (b.type === "tool_result" && open.delete(b.tool_use_id)) {

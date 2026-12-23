@@ -1,0 +1,4 @@
+#!/bin/sh
+# Lancé par Git après chaque commit. Ne fait rien tant que la relecture n'a pas été activée dans ce dépôt.
+[ "$(git config --local --type=bool --get relay.relecture)" = true ] || exit 0
+exec node outils/relire.ts

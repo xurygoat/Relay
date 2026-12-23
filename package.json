@@ -1,6 +1,6 @@
 {
   "name": "relay-base",
-  "version": "0.6.2",
+  "version": "0.6.4",
   "private": true,
   "description": "Premiere base utilisable de Relay",
   "type": "module",
@@ -8,7 +8,10 @@
   "scripts": {
     "start": "node src/main.ts",
     "test": "node --test test/*.test.ts",
-    "types": "tsc --noEmit"
+    "types": "tsc --noEmit",
+    "hook": "git config core.hooksPath .githooks",
+    "relecture:oui": "git config --local relay.relecture true",
+    "relecture:non": "git config --local relay.relecture false"
   },
   "devDependencies": { "@types/node": "^22.0.0", "typescript": "^5.8.0" }
 }

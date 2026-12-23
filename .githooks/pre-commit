@@ -1,0 +1,3 @@
+#!/bin/sh
+# Lancé par Git avant chaque commit. Un échec arrête le commit.
+exec node outils/verifier.ts

@@ -7,7 +7,7 @@ import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";
 import { PassThrough } from "node:stream";
 import { ATLAS, USER, type Engine } from "../src/engine.ts";
-import { checkCopy, checksDir, dropCheckCopy, launcher, parseCommand } from "../src/checks.ts";
+import { appDataNote, checkCopy, checksDir, dropCheckCopy, launcher, parseCommand } from "../src/checks.ts";
 import { editPlan, toContracts } from "../src/plan.ts";
 import { openJobs, type Jobs } from "../src/job.ts";
 import type { Contract } from "../src/types.ts";
@@ -187,4 +187,20 @@ test("X exige l'isolation pour une tâche, et rien d'autre ne la retire", () => 
   const strict = editPlan(plan, "T1", { isolated: true }, []);
   assert.equal(strict[0]!.contract.protection, "isolated");
   assert.equal(editPlan(strict, "T1", { objective: "y" }, [])[0]!.contract.protection, "isolated");
+});
+
+test("des dépendances placées dans AppData : Relay dit pourquoi l'isolation manque et quoi faire", async () => {
+  const base = sandbox(), projectDir = path.join(base, "AppData", "Local", "projet");
+  fs.cpSync(path.join(base, "projet"), projectDir, { recursive: true });
+  assert.equal(appDataNote(projectDir), "", "sans dépendances, la copie suffit à l'isolation");
+  fs.mkdirSync(path.join(projectDir, "node_modules", "d"), { recursive: true });
+  const e = await open(base, good, false, { attach, projectDir });
+  const id = ready(e, { proofs: proofs("process.exit(0)") });
+  e.setMode(USER, "auto");
+  await e.launch(USER, id); await e.settled(id);
+  e.runChecks(USER, id); await e.checksSettled(id);
+  const t = e.state.tasks[id]!;
+  assert.match(t.checkIsolation!.reason, /node_modules.*dans AppData.*déplace le projet hors d’AppData/);
+  assert.equal(events(base).filter((x) => x.type === "check.started").length, 0);
+  await e.close();
 });

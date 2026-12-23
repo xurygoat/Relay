@@ -44,6 +44,7 @@ export function checkSize(project: string) {
     for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
       if (isSkippedPath(e.name) || e.isSymbolicLink()) continue;
       const full = path.join(dir, e.name);
+      if (isSecret(path.relative(project, full))) continue;
       if (e.isDirectory()) walk(full);
       else if (e.isFile()) { files++; bytes += fs.statSync(full).size; }
       if (files > MAX_FILES || bytes > MAX_BYTES) throw new TooBig();
@@ -56,20 +57,20 @@ export class TooBig extends Error {
 }
 
 export function snapshot(root: string): Snapshot {
-  const out: Snapshot = {};
+  const out: [string, string][] = [];
   const walk = (dir: string, rel: string) => {
     for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
       if (isSkippedPath(e.name)) continue;
       const r = rel ? `${rel}/${e.name}` : e.name;
       const full = path.join(dir, e.name);
-      if (e.isSymbolicLink()) out[r] = "lien:" + fs.readlinkSync(full);
+      if (e.isSymbolicLink()) out.push([r, "lien:" + fs.readlinkSync(full)]);
       else if (e.isDirectory()) walk(full, r);
-      else if (e.isFile()) out[r] = fileHash(full) ?? "absent";
-      else out[r] = "special";
+      else if (e.isFile()) out.push([r, fileHash(full) ?? "absent"]);
+      else out.push([r, "special"]);
     }
   };
   walk(root, "");
-  return out;
+  return Object.fromEntries(out);
 }
 
 export function fingerprint(s: Snapshot): string {
