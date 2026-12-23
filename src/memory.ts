@@ -197,7 +197,18 @@ export class Memoire {
     }
   }
 
-  private recuperer(archiverSiOccupe = false) {
+  private archiver(fichier: string) {
+    const cible = `${this.sauvegarde}-${randomUUID()}`;
+    fs.closeSync(fs.openSync(cible, "wx"));
+    try {
+      fs.renameSync(fichier, cible);
+    } catch (e) {
+      fs.unlinkSync(cible);
+      throw e;
+    }
+  }
+
+  private recuperer(archiverSiOccupe = false, version?: string) {
     this.verifierChemin();
     const reprise = this.statFichier(this.reprise);
     const temporaire = this.statFichier(this.temporaire);
@@ -208,7 +219,13 @@ export class Memoire {
       if (memeFichier(principal, reprise)) {
         fs.unlinkSync(this.reprise);
       } else if (archiverSiOccupe || memeFichier(principal, temporaire)) {
-        fs.renameSync(this.reprise, this.sauvegarde);
+        if (version !== undefined && versionDe(this.lireFichier(this.reprise)) !== version) {
+          this.archiver(this.reprise);
+        } else {
+          // Un éditeur peut encore écrire dans le fichier déplacé, même après ce contrôle.
+          if (this.statFichier(this.sauvegarde)) this.archiver(this.sauvegarde);
+          fs.renameSync(this.reprise, this.sauvegarde);
+        }
       }
     }
     if (temporaire) fs.unlinkSync(this.temporaire);
@@ -252,6 +269,11 @@ export class Memoire {
       throw new Refused("conflict", "Deux versions de la mémoire ont été conservées. Réunissez le contenu de memoire.md et de memoire.md.reprise avant de réessayer.");
     }
     const { vue, bom, lignes, comptes } = this.decoder(this.lireFichier(this.file));
+    if (id === undefined && saisie && "id" in saisie && comptes.has(saisie.id)) {
+      const entree = lignes.find((ligne) => ligne.entree?.id === saisie.id)?.entree;
+      if (entree && encoder(entree).equals(encoder(saisie))) return { ok: true, vue };
+      throw new Refused("duplicate", "Cet identifiant de mémoire est déjà utilisé par une autre entrée.");
+    }
     if (vue.version !== version) return { ok: false, vue };
     if (id !== undefined) {
       const index = lignes.findIndex((ligne) => ligne.entree?.id === id);
@@ -260,7 +282,6 @@ export class Memoire {
       if (saisie) ligne.brut = encoder({ ...redact(ligne.entree), ...saisie });
       else lignes.splice(index, 1);
     } else if (saisie && "id" in saisie) {
-      if (comptes.has(saisie.id)) throw new Refused("duplicate", "Cet identifiant de mémoire existe déjà.");
       const fin = lignes.find((ligne) => ligne.fin.length)?.fin ?? CRLF;
       const derniere = lignes.at(-1);
       if (derniere && !derniere.fin.length) derniere.fin = fin;
@@ -302,7 +323,7 @@ export class Memoire {
       return installe;
     } finally {
       try {
-        this.recuperer(archiverSiOccupe);
+        this.recuperer(archiverSiOccupe, version);
       } catch (e) {
         // Après l’installation, la reprise réessaiera le rangement si un fichier est verrouillé.
         if (!installe || !estVerrou(e)) throw e;

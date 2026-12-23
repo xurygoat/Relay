@@ -1,6 +1,7 @@
 // Seul endroit où Relay écrit dans le projet de X, après son accord.
 import fs from "node:fs";
 import path from "node:path";
+import { randomUUID } from "node:crypto";
 import type { FileChange } from "./types.ts";
 import { fileHash } from "./workspace.ts";
 import { normalizeRelative, realTarget, relativeInside } from "./paths.ts";
@@ -29,13 +30,52 @@ export function checkTargets(project: string, files: FileChange[]): { code: "con
 
 const safeHash = (p: string) => { try { return fileHash(p); } catch { return "illisible"; } };
 
-function put(from: string, to: string) {
+function temporary(to: string) {
   fs.mkdirSync(path.dirname(to), { recursive: true });
-  const tmp = `${to}.relay-tmp`;
-  fs.copyFileSync(from, tmp);
-  const fd = fs.openSync(tmp, "r+");
-  try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
-  fs.renameSync(tmp, to);
+  const tmp = path.join(path.dirname(to), `.relay-${randomUUID()}.tmp`);
+  fs.closeSync(fs.openSync(tmp, "wx"));
+  return tmp;
+}
+
+function put(from: string | Buffer, to: string, prepare?: (tmp: string) => boolean) {
+  const tmp = temporary(to);
+  let renamed = false;
+  try {
+    if (typeof from === "string") fs.copyFileSync(from, tmp);
+    const fd = fs.openSync(tmp, "r+");
+    try {
+      if (typeof from !== "string") fs.writeFileSync(fd, from);
+      fs.fsyncSync(fd);
+    } finally { fs.closeSync(fd); }
+    if (prepare && !prepare(tmp)) return false;
+    fs.renameSync(tmp, to);
+    renamed = true;
+    return true;
+  } finally { if (!renamed) fs.rmSync(tmp, { force: true }); }
+}
+
+function identity(file: string) {
+  const stat = fs.lstatSync(file, { bigint: true, throwIfNoEntry: false });
+  return stat?.isFile() ? `${stat.dev}:${stat.ino}` : null;
+}
+
+interface WriteReceipt extends FileChange { identity: string; removed?: string; done?: boolean }
+
+function receiptAt(file: string, change: FileChange): WriteReceipt | undefined {
+  if (!fs.existsSync(file)) return;
+  const receipt: WriteReceipt = JSON.parse(fs.readFileSync(file, "utf8"));
+  if (receipt?.path === change.path && receipt.before === change.before && receipt.after === change.after &&
+      typeof receipt.identity === "string" && (!receipt.removed || /^\.relay-[a-f0-9-]{36}\.tmp$/.test(receipt.removed))) return receipt;
+}
+
+function finishRemoval(receiptFile: string, receipt: WriteReceipt, target: string) {
+  if (!receipt.removed) return true;
+  const tmp = path.join(path.dirname(target), receipt.removed);
+  if (identity(tmp) !== receipt.identity) return receipt.done === true;
+  if (fileHash(tmp) !== receipt.before) throw new Error(`Le fichier déplacé a changé : ${tmp}`);
+  if (!receipt.done) put(Buffer.from(JSON.stringify({ ...receipt, done: true })), receiptFile);
+  fs.rmSync(tmp, { force: true });
+  return true;
 }
 
 export function applyFiles(project: string, workspace: string, backup: string, files: FileChange[]) {
@@ -44,12 +84,46 @@ export function applyFiles(project: string, workspace: string, backup: string, f
     const target = path.join(project, f.path), saved = path.join(backup, f.path);
     if (f.before !== null && fileHash(target) === f.before && fileHash(saved) !== f.before) put(target, saved);
   }
+  const written: FileChange[] = [];
   for (const f of files) {
     const target = path.join(project, f.path);
-    if (fileHash(target) === f.after) continue;
-    if (f.after === null) fs.rmSync(target);
-    else put(path.join(workspace, f.path), target);
+    const receiptFile = path.join(`${backup}.écritures`, f.path);
+    const now = fileHash(target);
+    if (now === f.after) {
+      const receipt = receiptAt(receiptFile, f);
+      if (receipt && (f.after === null ? finishRemoval(receiptFile, receipt, target) : receipt.identity === identity(target))) {
+        written.push(f);
+      }
+      continue;
+    }
+    if (now !== f.before || (f.before !== null && fileHash(path.join(backup, f.path)) !== f.before)) {
+      throw new Error(`Le fichier ou sa sauvegarde a changé : ${f.path}`);
+    }
+    if (f.after === null) {
+      // Le déplacement laisse une preuve de la suppression même avant sa confirmation.
+      const original = identity(target);
+      if (!original) throw new Error(`Le fichier a changé : ${f.path}`);
+      const tmp = temporary(target);
+      const receipt = { ...f, identity: original, removed: path.basename(tmp) };
+      try {
+        put(Buffer.from(JSON.stringify(receipt)), receiptFile);
+        if (fileHash(target) !== f.before) throw new Error(`Le fichier a changé : ${f.path}`);
+        fs.renameSync(target, tmp);
+      } finally {
+        if (identity(tmp) !== receipt.identity) fs.rmSync(tmp, { force: true });
+      }
+      finishRemoval(receiptFile, receipt, target);
+    } else if (!put(path.join(workspace, f.path), target, (tmp) => {
+      // L'identité du temporaire reste la même après le renommage.
+      put(Buffer.from(JSON.stringify({ ...f, identity: identity(tmp) })), receiptFile);
+      const current = fileHash(target);
+      if (current === f.after) return false;
+      if (current !== f.before) throw new Error(`Le fichier a changé : ${f.path}`);
+      return true;
+    })) continue;
+    written.push(f);
   }
+  return written;
 }
 
 /** Renvoie les fichiers qui empêchent l'annulation. Dans ce cas, rien n'est touché. */

@@ -94,6 +94,7 @@ test("une protection exigée mais non vérifiée bloque le lancement", async () 
   const e = await open(sandbox());
   const id = ready(e, { protection: "isolated" });
   await assert.rejects(e.launch(USER, id), code("protection"));
+  await assert.rejects(e.launch(USER, id), /n'est pas isolée/, "X voit pourquoi");
   assert.equal(e.usage().launches, 0);
   await e.close();
 });

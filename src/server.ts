@@ -8,7 +8,7 @@ import type { App } from "./app.ts";
 const SCREENS = ["equipe", "fichiers", "journal", "memoire", "mesures", "reglages", "terminal", "timeline"];
 const FILES: Record<string, [string, string]> = {
   "/": ["index.html", "text/html"],
-  ...Object.fromEntries(["app", "pont", "plan", "panneaux", "points", "composer", "mentions", "terminal-ecran", ...SCREENS].map((n) => [`/${n}.js`, [`${n}.js`, "text/javascript"]])),
+  ...Object.fromEntries(["app", "pont", "plan", "panneaux", "points", "commit", "composer", "mentions", "terminal-ecran", ...SCREENS].map((n) => [`/${n}.js`, [`${n}.js`, "text/javascript"]])),
   ...Object.fromEntries(["style", "panneaux", "mentions", ...SCREENS].map((n) => [`/${n}.css`, [`${n}.css`, "text/css"]])),
 };
 const MAX_BODY = 1_000_000;
@@ -25,9 +25,9 @@ export interface Extra {
 export async function serve(app: App, extra: Extra, port = 0): Promise<{ url: string; port: number; close: () => Promise<void> }> {
   const token = randomBytes(32).toString("base64url");
   const clients = new Set<http.ServerResponse>();
-  let host = "", cookie = "";
+  let host = "";
   app.notify = (m) => { for (const c of clients) c.write(`data: ${JSON.stringify(m)}\n\n`); };
-  const same = (v: string | undefined | null) => !!v && v.length === token.length && timingSafeEqual(Buffer.from(v), Buffer.from(token));
+  const expected = Buffer.from(token);
 
   const server = http.createServer(async (q, s) => {
     const reply = (code: number, body: unknown) => { s.writeHead(code, { "content-type": "application/json; charset=utf-8" }); s.end(JSON.stringify(body)); };
@@ -38,25 +38,23 @@ export async function serve(app: App, extra: Extra, port = 0): Promise<{ url: st
     try {
       // Une page web qui détourne un nom de domaine vers ce PC aurait un autre « host ».
       if (q.headers.host !== host) return reply(403, { error: "Adresse refusée" });
+      if (q.headers.origin !== undefined && q.headers.origin !== `http://${host}`) return reply(403, { error: "Demande refusée" });
       const url = new URL(q.url ?? "/", `http://${host}`);
-      if (url.pathname === "/" && same(url.searchParams.get("cle"))) {
-        s.writeHead(303, { location: "/", "set-cookie": `${cookie}=${token}; HttpOnly; SameSite=Strict; Path=/` });
-        return s.end();
+      const f = q.method === "GET" && Object.hasOwn(FILES, url.pathname) ? FILES[url.pathname] : undefined;
+      if (f) {
+        s.writeHead(200, { "content-type": `${f[1]}; charset=utf-8` });
+        return s.end(fs.readFileSync(fileURLToPath(new URL(`../ui/${f[0]}`, import.meta.url))));
       }
-      const given = (q.headers.cookie ?? "").split(/;\s*/).find((c) => c.startsWith(cookie + "="))?.slice(cookie.length + 1);
-      if (!same(given)) return reply(401, { error: "Ouvre Relay avec relay.cmd" });
+      const key = q.headers["x-relay-key"];
+      const given = typeof key === "string" ? Buffer.from(key) : Buffer.alloc(0);
+      if (given.length !== expected.length || !timingSafeEqual(given, expected)) return reply(401, { error: "Ouvre Relay avec relay.cmd" });
 
       if (q.method === "GET") {
-        const f = FILES[url.pathname];
-        if (f) {
-          s.writeHead(200, { "content-type": `${f[1]}; charset=utf-8` });
-          return s.end(fs.readFileSync(fileURLToPath(new URL(`../ui/${f[0]}`, import.meta.url))));
-        }
         if (url.pathname === "/events") {
           s.writeHead(200, { "content-type": "text/event-stream" });
           s.write(": ok\n\n");
           clients.add(s);
-          q.on("close", () => clients.delete(s));
+          s.on("close", () => clients.delete(s));
           return;
         }
         if (url.pathname === "/api/view") return reply(200, await app.view(url.searchParams.get("project") ?? undefined));
@@ -79,6 +77,7 @@ export async function serve(app: App, extra: Extra, port = 0): Promise<{ url: st
       if (name === "setTool") { app.setTool(String(a.tool), String(a.model)); return reply(200, {}); }
       if (name === "readPreferences") return reply(200, app.readPreferences(a.project || undefined));
       if (name === "savePreferences") { app.savePreferences(a.valeur, a.projet); return reply(200, {}); }
+      if (name === "saveDisplay") { app.saveDisplay(String(a.project), a); return reply(200, {}); }
       // Une recherche s'arrête si la page n'attend plus la réponse.
       const gone = new AbortController();
       s.on("close", () => gone.abort());
@@ -91,7 +90,6 @@ export async function serve(app: App, extra: Extra, port = 0): Promise<{ url: st
   await new Promise<void>((ok, ko) => { server.once("error", ko); server.listen(port, "127.0.0.1", ok); });
   const real = (server.address() as { port: number }).port;
   host = `127.0.0.1:${real}`;
-  cookie = `relay_${real}`;
   return {
     url: `http://${host}/?cle=${token}`, port: real,
     close: () => new Promise((ok) => { for (const c of clients) c.end(); server.close(() => ok()); server.closeAllConnections(); }),

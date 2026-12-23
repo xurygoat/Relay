@@ -3,10 +3,14 @@ import { Refused, type AgentRef, type Contract } from "./types.ts";
 import { inScope, isSecret, normalizeRelative } from "./paths.ts";
 import { SKIP } from "./workspace.ts";
 import { MAX_CHECKS, parseCommand } from "./checks.ts";
+import { assign, readTeam } from "./team.ts";
+
+/** Début du détail noté au journal quand le plan d'Atlas ne peut pas servir. */
+export const BAD_PLAN = "Plan inutilisable. ";
 
 export interface PlannedTask { taskId: string; contract: Contract }
 /** Ce que X peut changer dans une tâche du plan. Les droits n'en font pas partie. */
-export interface TaskChange { objective?: string; scope?: string[]; criteria?: string[]; dependencies?: string[]; tool?: string; risky?: boolean; tests?: string[] }
+export interface TaskChange { objective?: string; scope?: string[]; criteria?: string[]; dependencies?: string[]; tool?: string; risky?: boolean; tests?: string[]; isolated?: boolean }
 
 const MAX_TASKS = 8;
 const LIMITS = { objective: 1000, item: 500, items: 40 };
@@ -56,6 +60,10 @@ function findTool(v: unknown, tools: ToolInfo[], who: string): ToolInfo {
   return found;
 }
 
+function atlasTool(atlas: AgentRef, tools: ToolInfo[]): ToolInfo {
+  return tools.find((t) => t.tool === atlas.tool) ?? { tool: atlas.tool, label: atlas.tool, ...(atlas.model ? { model: atlas.model } : {}) };
+}
+
 const manual = (criteria: string[]): Contract["proofs"] => criteria.map((description) => ({ kind: "manual", description }));
 
 /** Commandes que Relay pourra lancer après le travail, chaque fois avec l'accord de X. */
@@ -75,7 +83,7 @@ export function toContracts(plan: any, atlas: AgentRef, offset: number, tools: T
   const raw = plan?.taches;
   if (!Array.isArray(raw) || raw.length === 0) throw no("Atlas n'a donné aucune tâche");
   if (raw.length > MAX_TASKS) throw no(`Atlas a donné ${raw.length} tâches, le maximum est ${MAX_TASKS}`);
-  const own: ToolInfo = tools.find((t) => t.tool === atlas.tool) ?? { tool: atlas.tool, label: atlas.tool, ...(atlas.model ? { model: atlas.model } : {}) };
+  const own = atlasTool(atlas, tools);
   const known = tools.length ? tools : [own];
 
   const drafts = raw.map((t: any, i: number) => {
@@ -112,6 +120,24 @@ export function toContracts(plan: any, atlas: AgentRef, offset: number, tools: T
   return { summary, tasks: separate(tasks) };
 }
 
+/** L'identifiant du rôle de départ reste le même si X le renomme. */
+export function assignDefaultRole(tasks: PlannedTask[], dataDir: string, atlas: AgentRef, tools: ToolInfo[]): PlannedTask[] {
+  const ordered = tools.length
+    ? [...tools.filter((t) => t.tool === atlas.tool), ...tools.filter((t) => t.tool !== atlas.tool)]
+    : [atlasTool(atlas, tools)];
+  const team = readTeam(dataDir, ordered);
+  return tasks.map((t) => {
+    const contract = assign(team, t.contract, "nova");
+    // Atlas a confié cette tâche à l'autre outil : X le voit dans le plan. Le rôle fixe seulement le nom et les droits.
+    if (t.contract.agent.tool !== atlas.tool) contract.agent = { ...t.contract.agent, name: contract.agent.name };
+    if (contract.reviewer?.tool === contract.agent.tool) {
+      const other = ordered.find((tool) => tool.tool !== contract.agent.tool);
+      if (other) contract.reviewer = { name: contract.reviewer.name, tool: other.tool, ...(other.model ? { model: other.model } : {}) };
+    }
+    return { ...t, contract };
+  });
+}
+
 /**
  * Chaque tâche travaille sur sa propre copie. Deux tâches qui touchent les mêmes fichiers doivent donc
  * se suivre, sinon la seconde serait en conflit. Ajoute l'ordre quand il manque.
@@ -145,11 +171,16 @@ export function editPlan(tasks: PlannedTask[], taskId: string, change: TaskChang
     let people: Pick<Contract, "agent" | "reviewer" | "verification"> = c;
     if (change.tool !== undefined || change.risky !== undefined) {
       const current = tools.find((x) => x.tool === c.agent.tool) ?? { ...c.agent, label: c.agent.tool };
-      people = agents(change.tool === undefined ? current : findTool(change.tool, tools, who), change.risky ?? c.verification === "risky", tools);
+      const base = agents(change.tool === undefined ? current : findTool(change.tool, tools, who), change.risky ?? c.verification === "risky", tools);
+      // Les rôles choisis par X gardent leur nom. Le vérificateur ne change que s'il partage maintenant l'outil de l'agent et qu'un autre existe.
+      const agent = { ...(base.agent.tool === c.agent.tool ? c.agent : base.agent), name: c.agent.name };
+      const kept = c.reviewer && (c.reviewer.tool !== agent.tool || base.reviewer?.tool === agent.tool);
+      const reviewer = base.reviewer && (kept ? c.reviewer! : { ...base.reviewer, name: c.reviewer?.name ?? (agent.name === base.reviewer.name ? "Nova" : base.reviewer.name) });
+      people = { agent, verification: base.verification, ...(reviewer ? { reviewer } : {}) };
     }
     const { reviewer: _old, ...rest } = c;
     return { taskId, contract: {
-      ...rest, objective, scope, criteria, dependencies, agent: people.agent, verification: people.verification,
+      ...rest, objective, scope, criteria, dependencies, protection: change.isolated === undefined ? c.protection : change.isolated ? "isolated" : "standard", agent: people.agent, verification: people.verification,
       ...(people.reviewer ? { reviewer: people.reviewer } : {}),
       proofs: [
         ...(change.criteria === undefined ? c.proofs.filter((p) => p.kind !== "command") : manual(criteria)),

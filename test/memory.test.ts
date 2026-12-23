@@ -6,6 +6,7 @@ import { test } from "node:test";
 import type { TestContext } from "node:test";
 import { chercher, forPrompt, Memoire, proposer } from "../src/memory.ts";
 import type { ResultatMemoire } from "../src/memory.ts";
+import { Engine, USER } from "../src/engine.ts";
 
 function liensDisponibles() {
   const dossier = fs.mkdtempSync(path.resolve("test/essai lien-"));
@@ -91,6 +92,65 @@ test("intégration native des liens d’installation et de restauration", (t) =>
   changement.mock.restore();
   succes(memoire.corriger(conflit.vue.version, "abcdef01", { type: "fait", texte: "Version Relay" }));
   assert.equal(memoire.lire().entrees[0]?.texte, "Version Relay");
+});
+
+test("une écriture après le contrôle de la capture survit à la sauvegarde suivante", (t) => {
+  const { memoire, donnees, projet } = ouvrir(t);
+  fs.writeFileSync(memoire.file, exemple);
+  const avant = memoire.lire();
+  const lier = fs.linkSync;
+  const externe = exemple.replace("initial", "écrit tardivement");
+  const ecriture = t.mock.method(fs, "linkSync", (de: string, vers: string) => {
+    if (de.endsWith(".tmp")) fs.writeFileSync(memoire.file + ".reprise", externe);
+    lier(de, vers);
+  });
+  succes(memoire.corriger(avant.version, "abcdef01", { type: "fait", texte: "Version Relay" }));
+  ecriture.mock.restore();
+
+  const rouverte = new Memoire(donnees, projet);
+  succes(rouverte.corriger(rouverte.lire().version, "abcdef01", { type: "fait", texte: "Suite" }));
+  const archives = fs.readdirSync(donnees).filter((nom) => nom.startsWith("memoire.md.bak-"));
+  assert.ok(archives.some((nom) => fs.readFileSync(path.join(donnees, nom), "utf8") === externe));
+  assert.match(fs.readFileSync(memoire.file + ".bak", "utf8"), /Version Relay/);
+});
+
+test("une écriture dans l’ancienne sauvegarde reste accessible après sa rotation", (t) => {
+  const { memoire, donnees } = ouvrir(t);
+  fs.writeFileSync(memoire.file, exemple);
+  const premiere = succes(memoire.corriger(memoire.lire().version, "abcdef01", { type: "fait", texte: "Version Relay" }));
+  const externe = exemple.replace("initial", "écrit dans la sauvegarde");
+  fs.writeFileSync(memoire.file + ".bak", externe);
+  succes(memoire.corriger(premiere.version, "abcdef01", { type: "fait", texte: "Suite" }));
+  const archive = fs.readdirSync(donnees).find((nom) => nom.startsWith("memoire.md.bak-"));
+  assert.ok(archive);
+  assert.equal(fs.readFileSync(path.join(donnees, archive), "utf8"), externe);
+  assert.match(fs.readFileSync(memoire.file + ".bak", "utf8"), /Version Relay/);
+});
+
+test("une proposition présente sous le même identifiant doit être identique", (t) => {
+  const { memoire } = ouvrir(t);
+  const proposition = proposer("Atlas", "T1", { type: "fait", texte: "Texte proposé" });
+  const enregistrements: unknown[] = [];
+  const moteur = {
+    userOnly() {},
+    proposal: () => proposition,
+    memory: () => memoire,
+    record: (...args: unknown[]) => enregistrements.push(args),
+    remembered: (resultat: ResultatMemoire) => resultat,
+  } as unknown as Engine;
+  const ligne = (e: typeof proposition) =>
+    `- ${e.id} | ${e.type} | ${e.date} | ${JSON.stringify(e.source)} | ${JSON.stringify(e.texte)}`;
+  for (const autre of [{ texte: "Texte de X" }, { source: "X" }, { type: "décision" as const }, { date }]) {
+    const fichier = ligne({ ...proposition, ...autre });
+    fs.writeFileSync(memoire.file, fichier);
+    assert.throws(() => Engine.prototype.acceptMemory.call(moteur, USER, memoire.lire().version, proposition.id),
+      { code: "duplicate" });
+    assert.equal(fs.readFileSync(memoire.file, "utf8"), fichier);
+    assert.deepEqual(enregistrements, []);
+  }
+  fs.writeFileSync(memoire.file, ligne(proposition));
+  Engine.prototype.acceptMemory.call(moteur, USER, "absent", proposition.id);
+  assert.deepEqual(enregistrements, [["memory.accepted", USER, { id: proposition.id }]]);
 });
 
 test("aller-retour exact, Markdown, faux en-tête et correction", (t) => {
@@ -299,7 +359,14 @@ for (const [operation, suffixe, installee] of [
     assert.ok(!fs.existsSync(memoire.file + ".reprise"));
     if (installee) assert.equal(fs.readFileSync(memoire.file + ".bak", "utf8"), exemple);
     succes(rouverte.corriger(vue.version, "abcdef01", { type: "fait", texte: "Suite" }));
-    assert.deepEqual(fs.readdirSync(donnees).sort(), ["memoire.md", "memoire.md.bak"]);
+    const noms = fs.readdirSync(donnees).sort();
+    assert.deepEqual(noms.slice(0, 2), ["memoire.md", "memoire.md.bak"]);
+    assert.equal(noms.length, installee ? 4 : 3);
+    const archives = noms.slice(2).map((nom) => {
+      assert.match(nom, /^memoire\.md\.bak-[a-f0-9-]{36}$/);
+      return fs.readFileSync(path.join(donnees, nom), "utf8");
+    });
+    assert.deepEqual(archives.sort(), (installee ? ["Ancienne sauvegarde", exemple] : ["Ancienne sauvegarde"]).sort());
     assert.equal(fs.readFileSync(memoire.file + ".bak", "utf8").includes(vue.entrees[0]!.texte), true);
   });
 }

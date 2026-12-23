@@ -26,7 +26,13 @@ button.main-action:hover { color: var(--on); }
 header { flex-wrap: wrap; }
 #project-name { min-width: 0; overflow-wrap: anywhere; }
 .commandes-reglages { display: flex; flex-wrap: wrap; gap: 6px; }
-.commandes-reglages [aria-expanded="true"] { background: var(--hover); }
+.commandes-reglages .bouton-panneau::after { content: " ▸"; color: var(--soft); }
+.commandes-reglages .bouton-panneau[aria-expanded="true"] {
+  background: var(--hover);
+  border-color: var(--accent);
+  color: var(--accent-text);
+}
+.commandes-reglages .bouton-panneau[aria-expanded="true"]::after { content: " ▾"; color: var(--accent-text); }
 
 :root[data-panneaux] .columns {
   grid-template-columns: var(--largeur-projets, 0px) minmax(0, 1fr) var(--largeur-taches, 0px);
@@ -50,10 +56,28 @@ header { flex-wrap: wrap; }
 [data-densite="compacte"] #composer { padding-block: 6px; }
 
 #d-reglages { max-height: calc(100dvh - 24px); overflow: auto; }
-#d-reglages fieldset { min-width: 0; margin: 12px 0; border: 1px solid var(--line); }
+#d-reglages > form > label { padding-inline: 12px; }
+#d-reglages #aide-portee { margin: 4px 12px 0; }
+#d-reglages fieldset { min-width: 0; margin: 12px 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: 6px; }
 #d-reglages label { display: flex; align-items: center; justify-content: space-between; gap: 6px 12px; }
+#d-reglages select { flex: 0 1 15rem; min-width: 0; max-width: 100%; }
 #d-reglages fieldset label + label { margin-top: 6px; }
 #d-reglages .error:empty { margin: 0; }
+.confirmation-reglages {
+  position: fixed;
+  bottom: 56px;
+  left: 50%;
+  transform: translateX(-50%);
+  margin: 0;
+  padding: 8px 14px;
+  background: var(--up);
+  color: var(--accent-text);
+  border: 1px solid var(--accent);
+  border-radius: 8px;
+  max-width: 80vw;
+  z-index: 9;
+}
+.confirmation-reglages:empty { display: none; }
 
 @media (max-width: 1000px) {
   header, footer { padding: 6px 10px; gap: 4px 10px; }
@@ -74,6 +98,13 @@ header { flex-wrap: wrap; }
   #asks { padding-inline: 12px; max-height: 40dvh; }
   #composer { padding: 6px 12px; flex-shrink: 0; }
   #d-reglages label { flex-wrap: wrap; }
+}
+
+/* Fenêtre basse, comme 1280×720 agrandi à 150 % : le panneau ouvert prend toute la place, sinon rien n'est lisible. */
+@media (max-width: 1000px) and (max-height: 600px) {
+  :root[data-panneaux]:is([data-panneaux~="projets"], [data-panneaux~="taches"]) .columns { grid-template-rows: minmax(0, 1fr); }
+  :root[data-panneaux]:is([data-panneaux~="projets"], [data-panneaux~="taches"]) .columns > main { display: none; }
+  [data-panneaux] .columns > :is(nav, aside) { grid-area: 1 / 1; max-height: none; border-block: 0; }
 }
 
 @media (prefers-reduced-motion: reduce) {

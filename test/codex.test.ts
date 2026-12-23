@@ -2,8 +2,9 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
+import http from "node:http";
 import { setTimeout as sleep } from "node:timers/promises";
-import { USER, type Engine } from "../src/engine.ts";
+import { USER, type Engine, type Options } from "../src/engine.ts";
 import { CodexAdapter, codexLoggedIn, findCodex, probe, settings } from "../src/codex.ts";
 import { prepare, read } from "../src/codex-tools.ts";
 import { fileHash } from "../src/workspace.ts";
@@ -25,19 +26,35 @@ function home(base: string, extra = "") {
   return dir;
 }
 
+const REFUSE = (nth: number) => `
+const [exe, ...args] = process.argv.slice(1), p = require("child_process").spawn(exe, args, { stdio: ["pipe", "inherit", "inherit"] });
+let n = 0;
+require("readline").createInterface({ input: process.stdin }).on("line", (l) => {
+  const m = JSON.parse(l);
+  if (m.method === "turn/start" && ++n === ${nth}) process.stdout.write(JSON.stringify({ id: m.id, error: { code: -1, message: "tour refusé" } }) + "\\n");
+  else p.stdin.write(l + "\\n");
+}).on("close", () => p.stdin.end());
+p.on("exit", (c) => process.exit(c ?? 1));`;
+
 /** Un test raté ne doit pas laisser Codex ouvert. */
 const leftovers = new Set<() => Promise<unknown>>();
 test.afterEach(async () => { for (const f of leftovers) await f().catch(() => {}); leftovers.clear(); });
 
-async function start(script: Script, over: { parkMs?: number; config?: string } = {}) {
+async function start(script: Script, over: { parkMs?: number; refuseTurn?: number; config?: string; options?: Partial<Options> } = {}) {
   const base = sandbox();
   const model = await fakeCodexModel(script);
   const dir = home(base, over.config);
   // Configuration séparée : ni la connexion ni le quota de X ne sont touchés.
   const adapter = new CodexAdapter(exe!, { CODEX_HOME: dir }, ["-c", `model_providers.faux={name="faux",base_url="${model.url}",wire_api="responses"}`, "-c", `model_provider="faux"`]);
   if (over.parkMs) { const extra = adapter.extra.bind(adapter); adapter.extra = () => ({ ...extra(), parkMs: over.parkMs }); }
+  // Le vrai Codex, derrière un relais qui refuse une fois le tour demandé.
+  if (over.refuseTurn) {
+    const extra = adapter.extra.bind(adapter);
+    let used = false;
+    adapter.extra = () => { const x = extra(); if (used) return x; used = true; return { ...x, exe: process.execPath, args: ["-e", REFUSE(over.refuseTurn!), "--", x.exe, ...x.args] }; };
+  }
   const before = fs.readFileSync(path.join(dir, "config.toml"), "utf8");
-  const reopen = () => open(base, undefined, false, { adapters: { codex: adapter } });
+  const reopen = () => open(base, undefined, false, { adapters: { codex: adapter }, ...over.options });
   const x = { base, model, e: await reopen(), reopen, end: async () => {
     leftovers.delete(clean);
     await clean();
@@ -198,13 +215,24 @@ test("un avertissement de configuration arrête le lancement avant tout appel au
   await end();
 });
 
-test("la protection est vraiment essayée", { skip }, async () => {
+test("la protection est vraiment essayée", { skip }, async (t) => {
   const base = sandbox();
   const env = { ...process.env, CODEX_HOME: home(base) };
-  const good = await probe(exe!, settings(exe!), env, base);
+  // Un serveur local tient lieu d'adresse extérieure.
+  let visits = 0;
+  const page = http.createServer((_q, s) => { visits++; s.end("ok"); });
+  await new Promise<void>((r) => { page.listen(0, "127.0.0.1", r); });
+  t.after(() => { page.closeAllConnections(); page.close(); });
+  const address = `127.0.0.1:${(page.address() as { port: number }).port}`;
+  const good = await probe(exe!, settings(exe!), env, base, address);
   assert.deepEqual(good, { ok: true, detail: "" });
+  assert.equal(visits, 1, "seul le contrôle sans protection atteint l'adresse");
+  const offline = await probe(exe!, settings(exe!), env, base, "127.0.0.1:1");
+  assert.equal(offline.ok, false);
+  assert.match(offline.detail, /Internet n'est pas vérifié/);
+  assert.equal((await probe(exe!, settings(exe!), env, base, "x & calc:443")).ok, false);
   const loose = settings(exe!).map((s) => (s.startsWith("permissions.") ? s.replace('"."="read"', '"."="write"').replace(":minimal", ":root") : s));
-  const bad = await probe(exe!, loose, env, base);
+  const bad = await probe(exe!, loose, env, base, address);
   assert.equal(bad.ok, false);
   assert.match(bad.detail, /lecture dehors/);
   assert.match(bad.detail, /écriture dedans/);
@@ -241,4 +269,90 @@ test("outils : chemins, fins de ligne et contenu changé", () => {
     fs.symlinkSync(path.join(root, ".."), path.join(root, "lien"));
     assert.throws(() => read(root, "read_file", { path: "lien/voisin.txt" }), /sort du projet/);
   }
+});
+
+test("deux Codex débattent, même si la réponse tarde", { skip }, async () => {
+  const { model, e, end } = await start((i) => {
+    const all = JSON.stringify(i);
+    if (all.includes("Tu es Vega")) return [{ text: '```json\n{"accord":true,"reponse":"Ton argument tient."}\n```' }];
+    return /accepte ta proposition/.test(all) ? [{ text: "Fini." }] : [{ call: "open_debate", args: { to: "Vega", question: "Garder le format ?", position: "Oui." } }];
+  }, { parkMs: 1, options: { colleagues: () => ({ helpers: [{ name: "Vega", agent: { ...agent, name: "Vega" } }], successors: [] }) } });
+  e.setMode(USER, "auto");
+  const id = ready(e, { agent, proofs: [{ kind: "manual", description: "à voir" }] });
+  await e.launch(USER, id);
+  await e.settled(id);
+  assert.deepEqual(e.state.exchanges.map((x) => [x.outcome, x.winner, x.turns[0]?.text]), [["agreed", "opener", "Ton argument tient."]], JSON.stringify(e.events.slice(-6)));
+  assert.equal(e.state.tasks[id]!.state, "awaiting_approval");
+  assert.equal(model.seen.filter((s) => !s.body.includes("open_debate")).length, 1, "le collègue n'a pas d'outil d'échange");
+  await end();
+});
+
+for (const parkMs of [undefined, 300]) test(`X écrit à Codex pendant son travail${parkMs ? ", même quand son tour s'arrête" : ""}`, { skip }, async () => {
+  const { model, e, end } = await start((i) => {
+    const all = JSON.stringify(i), told = all.includes("Mets fin"), n = all.split("acceptée et faite").length - 1;
+    return n === 0 || (n === 1 && told) ? [{ call: "write_file", args: { path: "src/a.txt", content: told ? "après" : "un" } }] : [{ text: "Fini." }];
+  }, parkMs ? { parkMs } : {});
+  const id = ready(e, { agent });
+  await e.launch(USER, id);
+  await until(() => e.pending().length, 30_000);
+  e.tellAgent(USER, id, "Mets fin : après, pas un.", { name: "Nova", version: 1 });
+  if (parkMs) await sleep(1200);
+  e.answer(USER, e.pending()[0]!.id, true);
+  await until(() => e.pending().length || !e.state.tasks[id]!.activeRun, 30_000);
+  assert.equal(e.pending().length, 1, JSON.stringify(e.events.slice(-5)));
+  e.answer(USER, e.pending()[0]!.id, true);
+  await e.settled(id);
+  assert.equal(e.state.tasks[id]!.state, "awaiting_approval", e.state.tasks[id]!.reason);
+  assert.equal(e.events.filter((x) => x.type === "note.read").length, 1);
+  assert.equal(fs.readFileSync(file(e, id), "utf8"), "après");
+  assert.deepEqual(e.usage().tokens!.output, 10 * model.seen.length);
+  await end();
+});
+
+test("un message écrit pendant la dernière réponse de Codex est lu avant la fin", { skip }, async () => {
+  let id = "";
+  const { e, end } = await start((i, n) => {
+    if (n === 1) e.tellAgent(USER, id, "Relis tout.", { name: "Nova", version: 1 });
+    return [{ text: JSON.stringify(i).includes("Relis") ? "Relu." : "Fini." }];
+  });
+  id = ready(e, { agent });
+  await e.launch(USER, id);
+  await e.settled(id);
+  assert.equal(e.events.filter((x) => x.type === "note.read").length, 1, JSON.stringify(e.events.slice(-5)));
+  assert.ok(e.events.some((x) => x.type === "agent.message" && x.data.text === "Relu."));
+  await end();
+});
+
+test("réponse d'un collègue après l'arrêt du tour : rendue comme une donnée, pas comme la parole de X", { skip }, async () => {
+  const { model, e, end } = await start((i) => {
+    const all = JSON.stringify(i);
+    return all.includes("Question de Nova") ? [{ text: "Garde le format." }] : all.includes("Garde le format") ? [{ text: "Fini." }]
+      : [{ call: "ask_colleague", args: { to: "Vega", question: "Quel format ?" } }];
+  }, { parkMs: 1, options: { colleagues: () => ({ helpers: [{ name: "Vega", agent: { ...agent, name: "Vega" } }], successors: [] }) } });
+  const id = ready(e, { agent });
+  e.setMode(USER, "auto");
+  await e.launch(USER, id); await e.settled(id);
+  const late = JSON.parse(model.seen.at(-1)!.body).input.findLast((x: any) => x.role === "user").content.map((c: any) => c.text).join("");
+  assert.match(late, /résultat de ton outil ask_colleague[\s\S]*pas un nouveau message de X[\s\S]*(\[resultat [\w-]+\])\n[\s\S]*Garde le format\.[\s\S]*\1/);
+  await end();
+});
+
+test("Codex refuse le tour qui portait un message : il n'est pas annoncé reçu, et il est redonné", { skip }, async () => {
+  const { model, e, end } = await start((i) => /acceptée et faite/.test(JSON.stringify(i)) || JSON.stringify(i).includes("Relis tout") ? [{ text: "Fini." }]
+    : [{ call: "write_file", args: { path: "src/a.txt", content: "après" } }], { parkMs: 300, refuseTurn: 2 });
+  const id = ready(e, { agent });
+  await e.launch(USER, id);
+  await until(() => e.pending().length, 30_000);
+  e.tellAgent(USER, id, "Relis tout.", { name: "Nova", version: 1 });
+  await sleep(1200);
+  e.answer(USER, e.pending()[0]!.id, true);
+  await e.settled(id);
+  assert.equal(e.state.tasks[id]!.state, "failed", e.state.tasks[id]!.reason);
+  assert.equal(e.events.filter((x) => x.type === "note.read").length, 0);
+  assert.equal(e.state.tasks[id]!.unread?.length, 1);
+  await e.launch(USER, id); await e.settled(id);
+  assert.match(model.seen.at(-1)!.body, /Nouveaux messages de X[\s\S]*Relis tout/);
+  assert.equal(e.state.tasks[id]!.state, "awaiting_approval");
+  assert.equal(e.state.tasks[id]!.unread?.length, 0);
+  await end();
 });

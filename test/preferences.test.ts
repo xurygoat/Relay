@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import type { TestContext } from "node:test";
@@ -126,4 +127,18 @@ test("respecte les contrastes AA des textes, du focus et des bordures dans les d
       verifier("text", nom, 4.5);
     }
   }
+});
+
+test("adresse d'essai de l'isolation : une seule forme, gardée après réouverture", async () => {
+  const { App } = await import("../src/app.ts");
+  const { simulation } = await import("../src/simulation.ts");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "relay-adresse-"));
+  const app = new App(root, { simulation: simulation() });
+  assert.equal(app.readPreferences().adresse, "example.com:443");
+  for (const bad of ["example.com", "http://a:80", "a&calc:80", "a:0", "a:70000", 3]) assert.throws(() => app.savePreferences({ adresse: bad }), /forme/, String(bad));
+  app.savePreferences({ adresse: "example.org:443" });
+  await app.close();
+  const again = new App(root, { simulation: simulation() });
+  assert.equal(again.readPreferences().adresse, "example.org:443");
+  await again.close();
 });

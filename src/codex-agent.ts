@@ -1,10 +1,12 @@
 // Traducteur entre le moteur et le programme officiel Codex (« codex app-server »). Aucune décision n'est prise ici.
 import fs from "node:fs";
 import { spawn, type ChildProcess } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { createInterface } from "node:readline";
 import type { LaunchContext } from "./adapter.ts";
 import { PROFILE } from "./codex.ts";
 import { isWrite, prepare, read, ToolError, toolsFor, TOOL_RULES } from "./codex-tools.ts";
+import { isTalk, lateResult } from "./exchange.ts";
 import { lastJson, systemPrompt, userPrompt } from "./prompts.ts";
 
 type Start = LaunchContext & { exe: string; args: string[]; parkMs?: number; briefing?: string };
@@ -17,6 +19,10 @@ const send = (m: object) => {
 };
 const minus = (a: Record<string, number>, b: Record<string, number>) => Object.fromEntries(Object.keys(a).map((k) => [k, a[k]! - (b[k] ?? 0)]));
 const answers = new Map<string, (a: { allow: boolean; reason?: string }) => void>();
+const talks = new Map<string, (text: string) => void>();
+/** Messages de X pas encore donnés à Codex. */
+let notes: { id: string; text: string }[] = [];
+let tell = () => {};
 let codex: ChildProcess | undefined;
 
 const input = createInterface({ input: process.stdin });
@@ -24,6 +30,8 @@ input.on("line", (line) => {
   const m = JSON.parse(line);
   if (m.t === "start") void main(m);
   if (m.t === "answer") { answers.get(m.id)?.(m); answers.delete(m.id); }
+  if (m.t === "note") { notes.push(m); tell(); }
+  if (m.t === "exchange_answer") { talks.get(m.id)?.(m.text); talks.delete(m.id); }
 });
 // Relay a disparu : fermer Codex aussi.
 input.on("close", () => { codex?.kill("SIGKILL"); process.exit(0); });
@@ -72,9 +80,11 @@ async function run(m: Start) {
 
   // --- Un tour de Codex -------------------------------------------------------
   let thread = "", turn = "", round = 0, live = "", hidden = false, lastText = "";
+  let running = false;
+  let steering: Promise<unknown> = Promise.resolve();
   let turnDone: (t: any) => void = () => {};
   /** Modification en cours, et sa réponse pour Codex. */
-  let pending: Promise<string> | undefined;
+  let pending: Promise<string> | undefined, pendingTool = "";
   let queue: Promise<unknown> = Promise.resolve();
   let before: Record<string, number> | undefined, total: Record<string, number> | undefined;
 
@@ -93,27 +103,38 @@ async function run(m: Start) {
     return { ok: true, text: `Modification de ${c.rel} acceptée et faite.` };
   }
 
+  /** Le moteur transmet au collègue et renvoie sa réponse. */
+  async function talk(id: string, name: string, args: unknown): Promise<{ ok: boolean; text: string }> {
+    const answer = new Promise<string>((r) => talks.set(id, r));
+    send({ t: "exchange", id, tool: name, args });
+    return { ok: true, text: await answer };
+  }
+
   function useTool(rpcId: unknown, q: any) {
     const reply = (ok: boolean, text: string) => write({ id: rpcId, result: { contentItems: [{ type: "inputText", text }], success: ok } });
     const failed = (e: any) => { if (e instanceof ToolError) return e.message; throw e; };
-    if (!toolsFor(m.role).some((t) => t.name === q.tool)) return reply(false, "Outil inconnu.");
-    if (!isWrite(q.tool)) {
+    if (!toolsFor(m).some((t) => t.name === q.tool)) return reply(false, "Outil inconnu.");
+    if (!isWrite(q.tool) && !isTalk(q.tool)) {
       try { const r = read(m.workspace, q.tool, q.arguments); send({ t: "activity", text: r.activity }); reply(true, r.text); } catch (e) { reply(false, failed(e)); }
       return;
     }
     const mine = round;
-    // Une modification à la fois : la suivante part toujours du vrai contenu.
+    // Une modification ou un échange à la fois : la suivante part toujours du vrai contenu.
     queue = queue.then(async () => {
       if (mine !== round || pending) return;
       let parked = false;
-      const work = change(q.callId, q.tool, q.arguments).catch((e) => ({ ok: false, text: failed(e) }));
+      const work = (isTalk(q.tool) ? talk : change)(q.callId, q.tool, q.arguments).catch((e) => ({ ok: false, text: failed(e) }));
       pending = work.then((r) => r.text);
+      pendingTool = q.tool;
       // Pendant une longue attente, Codex rappellerait son modèle sans arrêt : on l'arrête, et il reprendra avec la réponse.
       const timer = setTimeout(() => { parked = true; void ask("turn/interrupt", { threadId: thread, turnId: turn }).catch(() => {}); }, m.parkMs ?? 20_000);
       const r = await work;
       clearTimeout(timer);
       if (parked || mine !== round) return;
       pending = undefined;
+      // Un message de X arrivé pendant l'attente passe avant la suite.
+      tell();
+      await steering;
       reply(r.ok, r.text);
     }).catch(stop);
   }
@@ -187,7 +208,7 @@ async function run(m: Start) {
   };
   let opened = m.session ? (await ask("thread/resume", { ...common, threadId: m.session, excludeTurns: true })).result : undefined;
   // Pas de session, ou elle n'existe plus : repartir avec le contexte de Relay.
-  opened ??= await need("thread/start", { ...common, environments: [], dynamicTools: toolsFor(m.role) });
+  opened ??= await need("thread/start", { ...common, environments: [], dynamicTools: toolsFor(m) });
   if (opened.activePermissionProfile?.id !== PROFILE || opened.sandbox?.type !== "readOnly" || opened.sandbox.networkAccess !== false || opened.approvalPolicy !== "never") {
     throw new Error("Codex n'a pas activé la protection demandée. Relay ne le lance pas.");
   }
@@ -196,6 +217,21 @@ async function run(m: Start) {
 
   // --- Travail ------------------------------------------------------------------
   let text = m.briefing ?? userPrompt(m);
+  /** Donne le message pendant le tour, jamais pendant une attente qui peut arrêter le tour. Sinon, il ouvrira le suivant. */
+  tell = () => {
+    steering = steering.then(async () => {
+      while (notes[0] && running && !pending) {
+        const n = notes[0];
+        const r = await ask("turn/steer", { threadId: thread, expectedTurnId: turn, input: [{ type: "text", text: n.text }] });
+        if (r.error) return;
+        notes.shift();
+        send({ t: "noted", id: n.id });
+      }
+    }).catch(() => {});
+  };
+  /** Messages restés sans tour : ils ouvrent le suivant, et ne sont annoncés reçus qu'une fois ce tour parti. */
+  let carried: string[] = [];
+  const left = () => { const all = notes; notes = []; carried = all.map((n) => n.id); return all.map((n) => n.text); };
   try {
     for (;;) {
       round++;
@@ -203,18 +239,25 @@ async function run(m: Start) {
       const ended = new Promise<any>((r) => { turnDone = r; });
       // Sans environnement, Codex n'a ni terminal ni fichiers, même si un réglage plus haut n'était pas suivi.
       turn = (await need("turn/start", { threadId: thread, input: [{ type: "text", text }], environments: [] })).turn.id;
+      for (const id of carried) send({ t: "noted", id });
+      carried = [];
+      running = true;
+      tell();
       const t = await Promise.race([broken, ended]);
+      running = false;
+      await steering;
       if (pending) {
         // Codex s'est arrêté pendant qu'une modification attendait X.
         const result = await Promise.race([broken, pending]);
         pending = undefined;
-        text = `${result}\nContinue la tâche. Si tu avais demandé d'autres modifications en même temps, elles n'ont pas été faites.`;
+        text = `${[...left(), lateResult(pendingTool, result, `[resultat ${randomUUID()}]`)].join("\n\n")}\nContinue la tâche. Si tu avais demandé d'autres modifications en même temps, elles n'ont pas été faites.`;
         continue;
       }
       if (t.status !== "completed") {
         const why = t.error?.codexErrorInfo === "usageLimitExceeded" ? "Le quota Codex est épuisé." : t.error?.message ?? "";
         throw new Error(`Codex s'est arrêté avant la fin. ${why}`.trim());
       }
+      if (notes.length) { text = left().join("\n\n"); continue; }
       break;
     }
   } finally {
@@ -230,6 +273,7 @@ async function run(m: Start) {
   const json = m.role === "work" ? undefined : lastJson(lastText);
   if (m.role === "plan" && (json?.taches || json?.questions)) send({ t: "plan", plan: json });
   else if (m.role === "plan" && typeof json?.name === "string" && json.args) send({ t: "intent", intent: json });
+  if (m.role === "reply") send({ t: "reply", text: lastText });
   if (m.role === "review") {
     if (typeof json?.ok !== "boolean") throw new Error("Le vérificateur n'a pas donné d'avis clair");
     send({ t: "verdict", ok: json.ok, detail: json.detail });

@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { isSecret, normalizeRelative, realTarget, relativeInside } from "./paths.ts";
+import { redact } from "./redact.ts";
 import { SKIP } from "./workspace.ts";
 
 const fold = (name: string) => name.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
@@ -15,10 +16,12 @@ export function parseMessage(text: string, names: string[]) {
 
 export interface AttachedFile { path: string; size: number; sha256: string; content: string }
 
-export function attach(root: string, paths: string[]): AttachedFile[] {
+export const MAX_READ = 200 * 1024;
+
+/** « budget » : octets encore permis, à partager entre plusieurs appels. */
+export function attach(root: string, paths: string[], budget = { left: MAX_READ }): AttachedFile[] {
   if (paths.length > 5) throw new Error("Cinq fichiers au maximum.");
   const realRoot = fs.realpathSync.native(root);
-  let total = 0;
   const files = paths.map((input) => {
     const rel = normalizeRelative(input);
     if (!rel || rel === "." || isSecret(rel) || rel.split("/").some((s) => SKIP.has(s))) throw new Error("Chemin de pièce jointe refusé.");
@@ -30,7 +33,9 @@ export function attach(root: string, paths: string[]): AttachedFile[] {
     try {
       const st = fs.fstatSync(fd);
       if (!st.isFile()) throw new Error("La pièce jointe doit être un fichier.");
-      if (total + st.size > 200 * 1024) throw new Error("Les pièces jointes dépassent 200 Ko.");
+      // Un même contenu peut avoir un second nom hors du projet, que Relay ne voit pas.
+      if (st.nlink > 1) throw new Error(`${inside} a plusieurs noms sur le disque (lien physique) : Relay ne le joint pas. Fais-en une copie dans le projet.`);
+      if (st.size > budget.left) throw new Error("Les pièces jointes dépassent 200 Ko.");
       const buffer = Buffer.alloc(st.size);
       let offset = 0;
       while (offset < buffer.length) {
@@ -42,11 +47,12 @@ export function attach(root: string, paths: string[]): AttachedFile[] {
     } finally {
       fs.closeSync(fd);
     }
-    total += bytes.length;
+    budget.left -= bytes.length;
     let content: string;
     try { content = new TextDecoder("utf-8", { fatal: true }).decode(bytes); }
     catch { throw new Error("La pièce jointe n'est pas un fichier texte UTF-8."); }
     if (content.includes("\0")) throw new Error("La pièce jointe n'est pas un fichier texte.");
+    if (redact(content) !== content) throw new Error(`${inside} semble contenir un mot de passe ou une clé : Relay ne le joint pas. Retire le secret ou choisis un autre fichier.`);
     return { path: inside, size: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex"), content };
   });
   return files;

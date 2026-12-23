@@ -1,65 +1,272 @@
-.equipe fieldset {
+.equipe {
+  display: grid;
+  gap: 0.75rem;
+  min-inline-size: 0;
+}
+
+.equipe-entete {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.equipe > .equipe-entete > h2 {
+  font-size: 18px;
+  font-weight: 600;
+  margin: 0;
+}
+
+.equipe-message {
+  margin: 0;
+  padding: 0.5rem 0.75rem;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--up);
+  font-size: 0.92rem;
+}
+
+.equipe-message-erreur {
+  color: var(--bad);
+  border-color: var(--bad);
+}
+
+.equipe-message-ok {
+  color: var(--accent-text);
+  border-color: var(--accent);
+}
+
+.equipe-cadre {
   border: 0;
   margin: 0;
   padding: 0;
   min-inline-size: 0;
+  display: grid;
+  gap: 0.9rem;
 }
 
-.equipe ul {
+.equipe-liste {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
-  gap: 0.75rem;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 24rem), 1fr));
+  gap: 0.65rem;
+  margin: 0;
   padding: 0;
   list-style: none;
 }
 
-.equipe li,
-.equipe form {
-  border: 1px solid currentColor;
-  border-radius: 0.5rem;
-  padding: 1rem;
+.equipe-carte,
+.equipe-form {
+  background: var(--up);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 0.75rem 0.9rem;
   overflow-wrap: anywhere;
+  min-inline-size: 0;
 }
 
-.equipe form {
-  margin-block: 1rem;
-}
-
-.equipe h3,
-.equipe p {
-  margin-block: 0 0.5rem;
-}
-
-.equipe form > label {
+.equipe-carte {
   display: grid;
-  gap: 0.25rem;
-  margin-block: 0.75rem;
+  gap: 0.4rem;
+  align-content: start;
 }
 
-.equipe :is(input, select, textarea) {
-  max-inline-size: 100%;
-  font: inherit;
+.equipe-carte-haut {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem 0.6rem;
 }
 
-.equipe textarea {
-  min-block-size: 4rem;
+.equipe-carte-identite {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem 0.5rem;
+  min-inline-size: 0;
 }
 
-.equipe fieldset label {
-  margin-inline-end: 0.75rem;
+.equipe-carte h3,
+.equipe-form h3 {
+  font-size: 15px;
+  margin: 0;
 }
 
-.equipe form > button {
-  margin-block-start: 0.5rem;
-  margin-inline-end: 0.5rem;
+.equipe-badge {
+  font-size: 12px;
+  color: var(--soft);
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 1px 8px;
+  white-space: nowrap;
 }
 
 .equipe-commandes {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.5rem;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.equipe-commandes button {
+  padding: 3px 9px;
+  font-size: 13px;
+}
+
+.equipe-confirm-texte {
+  font-size: 13px;
+  color: var(--warn);
+}
+
+.equipe button.equipe-danger {
+  color: var(--bad);
+  border-color: var(--bad);
+}
+
+.equipe-metas {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.2rem 1rem;
+  font-size: 13px;
+  color: var(--soft);
+}
+
+.equipe-meta-item {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem;
+}
+
+.equipe-meta-cle {
+  font-weight: 600;
+  color: var(--text);
+}
+
+.equipe-alerte {
+  color: var(--bad);
+}
+
+.equipe-droits-texte {
+  margin: 0;
+  font-size: 13px;
+  color: var(--soft);
 }
 
 .equipe-mission {
+  margin: 0;
+  padding: 0.4rem 0.55rem;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  font-size: 13px;
+  line-height: 1.4;
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-block-size: 5.5rem;
+  overflow: auto;
+}
+
+.equipe-form {
+  display: grid;
+  gap: 0.65rem;
+}
+
+.equipe-grille {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+  gap: 0.6rem 0.75rem;
+}
+
+.equipe-form label {
+  display: grid;
+  gap: 0.25rem;
+  font-size: 13px;
+  color: var(--soft);
+  min-inline-size: 0;
+}
+
+.equipe-form :is(input, select, textarea) {
+  max-inline-size: 100%;
+  inline-size: 100%;
+  font: inherit;
+  font-size: 14px;
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 5px 9px;
+}
+
+.equipe-form textarea {
+  min-block-size: 4.25rem;
+  max-block-size: 14rem;
+  resize: vertical;
+}
+
+.equipe-droits {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  margin: 0;
+  padding: 0.45rem 0.7rem 0.6rem;
+  min-inline-size: 0;
+}
+
+.equipe-droits legend {
+  font-size: 13px;
+  color: var(--soft);
+  padding-inline: 0.25rem;
+}
+
+.equipe-cases {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem 1rem;
+}
+
+.equipe-form label.equipe-case {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  color: var(--text);
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.equipe-form label.equipe-case input {
+  inline-size: auto;
+  margin: 0;
+  padding: 0;
+}
+
+.equipe-lecture,
+.equipe-note {
+  margin: 0;
+  font-size: 13px;
+  color: var(--soft);
+}
+
+.equipe-actions-form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+}
+
+.equipe-form button[type="submit"] {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on);
+  font-weight: 600;
+}
+
+.equipe-form button[type="submit"]:hover {
+  background: var(--accent-text);
+  border-color: var(--accent-text);
+}
+
+@media (prefers-color-scheme: light) {
+  .equipe-form button[type="submit"]:hover {
+    color: #fff;
+  }
 }

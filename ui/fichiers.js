@@ -5,14 +5,20 @@ function element(balise, texte, classe) {
   return noeud;
 }
 
+let compteur = 0;
+
 export function monter(racine, { lister, chercher, lire }) {
   const vue = element("section", undefined, "relay-fichiers");
   const formulaire = element("form", undefined, "fichiers-recherche");
   formulaire.setAttribute("role", "search");
+  const idRequete = `fichiers-requete-${++compteur}`;
+  const etiquetteRequete = element("label", "Rechercher", "fichiers-champ-label");
+  etiquetteRequete.htmlFor = idRequete;
   const requete = element("input");
+  requete.id = idRequete;
   requete.type = "search";
   requete.required = true;
-  requete.setAttribute("aria-label", "Texte à rechercher");
+  requete.placeholder = "Texte à rechercher…";
   const mode = element("select");
   mode.setAttribute("aria-label", "Type de recherche");
   for (const [valeur, texte] of [["texte", "Dans le contenu"], ["nom", "Par nom de fichier"]]) {
@@ -22,21 +28,36 @@ export function monter(racine, { lister, chercher, lire }) {
   }
   const casse = element("input");
   casse.type = "checkbox";
-  const etiquette = element("label", " Respecter la casse");
+  const etiquette = element("label", " Respecter la casse", "fichiers-casse");
   etiquette.prepend(casse);
-  mode.addEventListener("change", () => { casse.disabled = mode.value === "nom"; });
+  mode.addEventListener("change", () => {
+    const parNom = mode.value === "nom";
+    casse.disabled = parNom;
+    requete.placeholder = parNom ? "Nom de fichier…" : "Texte à rechercher…";
+  });
   const lancer = element("button", "Chercher");
+  lancer.type = "submit";
   const annuler = element("button", "Annuler");
   annuler.type = "button";
+  annuler.hidden = true;
   annuler.disabled = true;
-  formulaire.append(requete, mode, etiquette, lancer, annuler);
+  formulaire.append(etiquetteRequete, requete, mode, etiquette, lancer, annuler);
 
   const etat = element("p", undefined, "fichiers-etat");
   etat.setAttribute("role", "status");
+  const zoneResultats = element("div", undefined, "fichiers-zone-resultats");
+  zoneResultats.hidden = true;
+  const barreResultats = element("div", undefined, "fichiers-resultats-barre");
+  const titreResultats = element("span", "Résultats", "fichiers-resultats-titre");
+  const fermerResultats = element("button", "Fermer", "fichiers-fermer");
+  fermerResultats.type = "button";
+  fermerResultats.setAttribute("aria-label", "Fermer les résultats");
+  barreResultats.append(titreResultats, fermerResultats);
   const resultats = element("ul", undefined, "fichiers-resultats");
-  resultats.hidden = true;
   resultats.setAttribute("aria-label", "Résultats de recherche");
+  zoneResultats.append(barreResultats, resultats);
   const panneaux = element("div", undefined, "fichiers-panneaux");
+  const colonneGauche = element("div", undefined, "fichiers-colonne-gauche");
   const navigation = element("div", undefined, "fichiers-navigation");
   const arbre = element("ul");
   arbre.setAttribute("role", "tree");
@@ -44,9 +65,10 @@ export function monter(racine, { lister, chercher, lire }) {
   const etatArbre = element("p");
   etatArbre.setAttribute("role", "status");
   navigation.append(arbre, etatArbre);
+  colonneGauche.append(zoneResultats, navigation);
   const lecture = element("div", "Choisis un fichier à lire.", "fichiers-lecture");
-  panneaux.append(navigation, lecture);
-  vue.append(formulaire, etat, resultats, panneaux);
+  panneaux.append(colonneGauche, lecture);
+  vue.append(formulaire, etat, panneaux);
   racine.append(vue);
 
   let recherche;
@@ -62,12 +84,13 @@ export function monter(racine, { lister, chercher, lire }) {
     if (focus) actif.focus();
   }
 
-  async function ouvrir(chemin, ligne) {
+  async function ouvrir(chemin, ligne, depuisResultat = false) {
     const id = ++demande;
     const titre = element("h3", chemin);
     const message = element("p", "Chargement…");
     message.setAttribute("role", "status");
     lecture.replaceChildren(titre, message);
+    if (depuisResultat) lecture.scrollIntoView({ block: "nearest" });
     try {
       const fichier = await lire(chemin);
       if (id !== demande) return;
@@ -144,7 +167,7 @@ export function monter(racine, { lister, chercher, lire }) {
     selection = item;
     if (entree.secret) {
       demande++;
-      lecture.replaceChildren(element("h3", entree.chemin), element("p", "contenu caché"));
+      lecture.replaceChildren(element("h3", entree.chemin), element("p", "Contenu caché : ce fichier peut contenir un secret."));
     } else {
       void ouvrir(entree.chemin);
     }
@@ -161,9 +184,11 @@ export function monter(racine, { lister, chercher, lire }) {
         item.setAttribute("role", "treeitem");
         item.setAttribute("aria-selected", "false");
         item.tabIndex = -1;
-        const libelle = entree.nom + (entree.secret ? " (contenu caché)" : "");
+        const libelle = entree.nom + (entree.secret ? " (contenu caché : secret possible)" : "");
         item.setAttribute("aria-label", libelle);
-        const rang = element("span", libelle, "fichiers-libelle");
+        const rang = element("span", undefined, "fichiers-libelle");
+        rang.title = entree.nom + (entree.secret ? " — Contenu caché : ce fichier peut contenir un secret." : "");
+        rang.append(element("span", entree.nom + (entree.secret ? " (contenu caché)" : ""), "fichiers-nom"));
         rang.addEventListener("click", () => { pointer(item, true); activer(item); });
         item.append(rang);
         let enfants;
@@ -217,15 +242,30 @@ export function monter(racine, { lister, chercher, lire }) {
   });
   void remplir(arbre, ".");
 
+  function cacherResultats(rendreFocus) {
+    resultats.replaceChildren();
+    zoneResultats.hidden = true;
+    if (!recherche) etat.textContent = "";
+    if (rendreFocus) requete.focus();
+  }
+  fermerResultats.addEventListener("click", () => cacherResultats(true));
+  zoneResultats.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      cacherResultats(true);
+    }
+  });
+
   annuler.addEventListener("click", () => recherche?.abort());
   formulaire.addEventListener("submit", async (event) => {
     event.preventDefault();
     recherche?.abort();
     const controle = new AbortController();
     recherche = controle;
+    annuler.hidden = false;
     annuler.disabled = false;
     resultats.replaceChildren();
-    resultats.hidden = true;
+    zoneResultats.hidden = true;
     etat.textContent = "Recherche en cours…";
     try {
       const reponse = await chercher(requete.value, {
@@ -237,16 +277,30 @@ export function monter(racine, { lister, chercher, lire }) {
         const ligne = element("li");
         const chemin = resultat.fichier ?? resultat.chemin;
         const position = resultat.ligne ? ` · Ligne ${resultat.ligne}, colonne ${resultat.colonne}` : "";
-        const cache = resultat.secret ? " (contenu caché)" : "";
+        const cache = resultat.secret ? " (contenu caché : secret possible)" : "";
         const bouton = element("button", chemin + position + cache);
-        bouton.addEventListener("click", () => { void ouvrir(chemin, resultat.ligne); });
+        bouton.type = "button";
+        bouton.addEventListener("click", () => {
+          if (resultat.secret) {
+            demande++;
+            lecture.replaceChildren(element("h3", chemin), element("p", "Contenu caché : ce fichier peut contenir un secret."));
+            lecture.scrollIntoView({ block: "nearest" });
+          } else {
+            void ouvrir(chemin, resultat.ligne, true);
+          }
+        });
         ligne.append(bouton);
         if (resultat.extrait !== undefined) ligne.append(element("code", resultat.extrait));
         resultats.append(ligne);
       }
-      resultats.hidden = !reponse.resultats.length;
-      etat.textContent = reponse.limiteAtteinte ? "500 résultats affichés." :
-        `${reponse.resultats.length} résultat(s).`;
+      const total = reponse.resultats.length;
+      const resume = reponse.limiteAtteinte ? "500 résultats affichés." :
+        total === 0 ? "Aucun résultat." :
+        `${total} ${total > 1 ? "résultats" : "résultat"}.`;
+      titreResultats.textContent = reponse.limiteAtteinte ? "500 résultats" :
+        `${total} ${total > 1 ? "résultats" : "résultat"}`;
+      zoneResultats.hidden = !total;
+      etat.textContent = resume;
       if (reponse.ignores) {
         const { binaires, tropGrands, illisibles } = reponse.ignores;
         etat.append(` Ignorés pendant la recherche · Binaires ou encodage inconnu ${binaires}, plus de 2 Mo ${tropGrands}, illisibles ${illisibles}.`);
@@ -258,6 +312,7 @@ export function monter(racine, { lister, chercher, lire }) {
     } finally {
       if (recherche === controle) {
         recherche = undefined;
+        annuler.hidden = true;
         annuler.disabled = true;
       }
     }

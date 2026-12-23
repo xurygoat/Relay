@@ -19,7 +19,7 @@ export class ClaudeAdapter implements Adapter {
   command() { return { file: process.execPath, args: [fileURLToPath(new URL("./claude-agent.ts", import.meta.url))] }; }
   extra() { return { exe: this.exe }; }
   /** Sous Windows, aucune isolation n'est vérifiée. Relay ne donne donc aucun outil de commande à Claude. */
-  async probeProtection() { return false; }
+  async probeProtection() { return { ok: false, detail: "Relay ne peut pas vérifier l'isolation de Claude Code. Il ne lui donne ni terminal, ni accès au Web" }; }
 }
 
 function homeEnv(): Record<string, string> {

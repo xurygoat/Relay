@@ -16,6 +16,15 @@ export interface Step {
 export interface Scenario {
   steps: Step[];
   say?: string;
+  /** Échanges avec les autres agents, dans l'ordre, avant les étapes. */
+  talk?: { tool: string; args: object }[];
+  /** Note dans le journal ce que l'agent a entendu, pour les tests. */
+  hear?: boolean;
+  /** Réponse à un autre agent. */
+  reply?: string;
+  /** Attend un message de X avant les étapes, ou ne le lit pas. */
+  note?: "wait" | "deaf";
+  replyWaitMs?: number;
   session?: string;
   tokens?: Tokens;
   plan?: unknown;
@@ -37,5 +46,5 @@ export class SimulatedAdapter implements Adapter {
   command() { return { file: process.execPath, args: [fileURLToPath(new URL("./simulated-agent.ts", import.meta.url))] }; }
   extra(ctx: LaunchContext) { return { scenario: this.scenario(ctx) }; }
   /** Réponse simulée : aucune isolation réelle n'existe dans ce squelette. */
-  async probeProtection() { return this.isolated; }
+  async probeProtection() { return { ok: this.isolated, detail: this.isolated ? "" : "La simulation n'est pas isolée" }; }
 }

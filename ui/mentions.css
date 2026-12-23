@@ -1,4 +1,9 @@
-.mentions-fichiers { display: flex; flex-wrap: wrap; gap: .4rem; margin-block: .4rem; }
-.mention-fichier { display: inline-flex; align-items: center; gap: .4rem; border: 1px solid currentColor; border-radius: 1rem; padding: .2rem .5rem; }
-[role="listbox"] { position: absolute; z-index: 2; max-height: 12rem; overflow: auto; margin: 0; padding: .25rem; list-style: none; background: Canvas; color: CanvasText; border: 1px solid currentColor; }
-[role="option"][aria-selected="true"] { background: Highlight; color: HighlightText; }
+.mentions-fichiers { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; margin-block: .4rem; min-width: 0; max-width: 100%; }
+.mention-fichier { display: inline-flex; align-items: center; gap: .4rem; min-width: 0; max-width: 100%; border: 1px solid var(--line); border-radius: 1rem; padding: .2rem .5rem; background: var(--up); color: var(--text); font-size: 13px; }
+.mention-fichier > span { min-width: 0; overflow-wrap: anywhere; }
+.mention-fichier > button { flex-shrink: 0; padding: .1rem .5rem; font-size: 12px; border-radius: .75rem; }
+.mentions-liste, [role="listbox"] { position: absolute; z-index: 2; max-height: 12rem; max-width: min(24rem, calc(100vw - 2rem)); overflow: auto; margin: 0; padding: .25rem; list-style: none; background: var(--up); color: var(--text); border: 1px solid var(--line); border-radius: 6px; }
+.mentions-liste [role="option"], [role="option"] { padding: .3rem .5rem; border-radius: 4px; cursor: pointer; overflow-wrap: anywhere; }
+.mentions-liste [role="option"]:hover, [role="option"]:hover { background: var(--hover); }
+.mentions-liste [role="option"][aria-selected="true"], [role="option"][aria-selected="true"] { background: var(--accent); color: var(--on); font-weight: 600; }
+.mentions-vide { padding: .3rem .5rem; color: var(--soft); font-size: 13px; }

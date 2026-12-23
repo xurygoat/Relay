@@ -1,4 +1,8 @@
-const droits = [["write", "Modifier"], ["test", "Tester"], ["commit", "Créer un commit"]];
+const droits = [
+  ["write", "Modifier les fichiers", "modifier les fichiers"],
+  ["test", "Lancer les tests", "lancer les tests"],
+  ["commit", "Enregistrer des commits", "enregistrer des commits"],
+];
 const types = { plan: "Planification", work: "Développement", review: "Vérification" };
 const depart = ["atlas", "nova", "vega"];
 let vue;
@@ -10,9 +14,10 @@ function element(tag, texte, parent) {
   return n;
 }
 
-function bouton(parent, texte, action) {
+function bouton(parent, texte, action, classe) {
   const b = element("button", texte, parent);
   b.type = "button";
+  if (classe) b.classList.add(classe);
   b.addEventListener("click", action);
   return b;
 }
@@ -24,6 +29,16 @@ function champ(parent, texte, tag, longueur) {
   return n;
 }
 
+function caseACocher(parent, valeur, texte) {
+  const label = element("label", undefined, parent);
+  label.classList.add("equipe-case");
+  const entree = element("input", undefined, label);
+  entree.type = "checkbox";
+  entree.value = valeur;
+  element("span", texte, label);
+  return entree;
+}
+
 function options(select, choix) {
   select.replaceChildren();
   for (const [valeur, texte] of choix) {
@@ -32,57 +47,122 @@ function options(select, choix) {
   }
 }
 
+function decrireDroits(role) {
+  const permis = droits.filter(([id]) => role.rights.includes(id)).map(([, , phrase]) => phrase);
+  if (!permis.length) return "Peut lire le projet, sans rien modifier.";
+  if (permis.length === 1) return "Peut " + permis[0] + ".";
+  return "Peut " + permis.slice(0, -1).join(", ") + " et " + permis.at(-1) + ".";
+}
+
+function meta(parent, etiquette, valeur, classe) {
+  const ligne = element("div", undefined, parent);
+  ligne.classList.add("equipe-meta-item");
+  if (classe) ligne.classList.add(classe);
+  element("span", etiquette, ligne).classList.add("equipe-meta-cle");
+  element("span", valeur, ligne);
+  return ligne;
+}
+
 export function monter(racine, actions) {
   racine.replaceChildren();
   racine.classList.add("equipe");
-  element("h2", "Équipe", racine);
-  const message = element("p", "", racine);
-  message.setAttribute("role", "status");
-  const cadre = element("fieldset", undefined, racine);
-  const liste = element("ul", undefined, cadre);
-  const formulaire = element("form", undefined, cadre);
-  const titre = element("h3", "Créer un rôle", formulaire);
-  const nom = champ(formulaire, "Nom", "input", 60);
-  const mission = champ(formulaire, "Mission", "textarea", 500);
-  const genre = champ(formulaire, "Type", "select");
-  options(genre, [["work", types.work], ["review", types.review], ["plan", types.plan]]);
-  const outil = champ(formulaire, "Outil", "select");
-  const modele = champ(formulaire, "Modèle", "input", 120);
-  nom.required = mission.required = true;
-  const maximum = element("fieldset", undefined, formulaire);
-  element("legend", "Droits maximum", maximum);
-  const lecture = element("p", "Lecture seule", formulaire);
-  const cases = droits.map(([valeur, texte]) => {
-    const entree = champ(maximum, texte, "input");
-    entree.type = "checkbox";
-    entree.value = valeur;
-    return entree;
-  });
-  const enregistrer = element("button", "Créer", formulaire);
-  enregistrer.type = "submit";
-  const annuler = bouton(formulaire, "Annuler la modification", () => editer());
 
-  const affectation = element("form", undefined, cadre);
+  const entete = element("div", undefined, racine);
+  entete.classList.add("equipe-entete");
+  element("h2", "Équipe", entete);
+  const message = element("p", "", racine);
+  message.classList.add("equipe-message");
+  message.setAttribute("role", "status");
+  message.setAttribute("aria-live", "polite");
+  message.hidden = true;
+
+  const cadre = element("fieldset", undefined, racine);
+  cadre.classList.add("equipe-cadre");
+  const liste = element("ul", undefined, cadre);
+  liste.classList.add("equipe-liste");
+
+  const formulaire = element("form", undefined, cadre);
+  formulaire.classList.add("equipe-form");
+  const titre = element("h3", "Créer un rôle", formulaire);
+
+  const ligneIdentite = element("div", undefined, formulaire);
+  ligneIdentite.classList.add("equipe-grille");
+  const nom = champ(ligneIdentite, "Nom", "input", 60);
+  const genre = champ(ligneIdentite, "Type", "select");
+  options(genre, [["work", types.work], ["review", types.review], ["plan", types.plan]]);
+
+  const ligneOutil = element("div", undefined, formulaire);
+  ligneOutil.classList.add("equipe-grille");
+  const outil = champ(ligneOutil, "Outil", "select");
+  const modele = champ(ligneOutil, "Modèle (facultatif)", "input", 120);
+  modele.placeholder = "Laisse vide pour le modèle habituel de l’outil";
+
+  const mission = champ(formulaire, "Mission", "textarea", 500);
+  mission.rows = 3;
+  mission.placeholder = "Décris en quelques mots ce que ce rôle doit faire.";
+  nom.required = mission.required = true;
+
+  const maximum = element("fieldset", undefined, formulaire);
+  maximum.classList.add("equipe-droits");
+  element("legend", "Ce que le rôle peut faire au maximum", maximum);
+  const groupeCases = element("div", undefined, maximum);
+  groupeCases.classList.add("equipe-cases");
+  const lecture = element("p", "Ce rôle peut seulement lire le projet, sans rien modifier.", formulaire);
+  lecture.classList.add("equipe-lecture");
+  const cases = droits.map(([valeur, texte]) => caseACocher(groupeCases, valeur, texte));
+
+  const actionsForm = element("div", undefined, formulaire);
+  actionsForm.classList.add("equipe-actions-form");
+  const enregistrer = element("button", "Créer", actionsForm);
+  enregistrer.type = "submit";
+  const annuler = bouton(actionsForm, "Annuler la modification", () => editer());
+
+  const blocAffectation = element("div", undefined, cadre);
+  blocAffectation.classList.add("equipe-bloc-affectation");
+  const affectation = element("form", undefined, blocAffectation);
+  affectation.classList.add("equipe-form");
   element("h3", "Proposer une affectation", affectation);
-  const tache = champ(affectation, "Tâche", "select");
-  const affecte = champ(affectation, "Rôle", "select");
-  const proposer = element("button", "Proposer", affectation);
+  const ligneAffectation = element("div", undefined, affectation);
+  ligneAffectation.classList.add("equipe-grille");
+  const tache = champ(ligneAffectation, "Tâche", "select");
+  const affecte = champ(ligneAffectation, "Rôle", "select");
+  const noteAffectation = element("p", "", affectation);
+  noteAffectation.classList.add("equipe-note");
+  noteAffectation.hidden = true;
+  const actionsAffectation = element("div", undefined, affectation);
+  actionsAffectation.classList.add("equipe-actions-form");
+  const proposer = element("button", "Proposer l’affectation", actionsAffectation);
   proposer.type = "submit";
   tache.required = affecte.required = true;
+  const videAffectation = element("p", "Aucune tâche modifiable pour proposer une affectation.", blocAffectation);
+  videAffectation.classList.add("equipe-note");
+
   let donnees = { roles: [], tools: [], tasks: [] };
   let edition;
+  let confirmation;
   let premierDessin = true;
   let occupe = false;
 
-  async function lancer(action, apres) {
+  function afficherMessage(texte, erreur = false) {
+    message.textContent = texte;
+    message.hidden = !texte;
+    message.setAttribute("role", erreur ? "alert" : "status");
+    message.setAttribute("aria-live", erreur ? "assertive" : "polite");
+    message.classList.toggle("equipe-message-erreur", erreur);
+    message.classList.toggle("equipe-message-ok", Boolean(texte) && !erreur);
+    if (texte && erreur) message.scrollIntoView?.({ block: "nearest" });
+  }
+
+  async function lancer(action, succes, apres) {
     if (occupe) return;
     occupe = cadre.disabled = true;
-    message.textContent = "";
+    afficherMessage("");
     try {
       await action();
       apres?.();
+      if (succes) afficherMessage(succes, false);
     } catch (erreur) {
-      message.textContent = erreur?.message || "L’action a échoué.";
+      afficherMessage(erreur?.message || "L’action a échoué.", true);
     } finally {
       occupe = cadre.disabled = false;
     }
@@ -95,13 +175,16 @@ export function monter(racine, actions) {
 
   function outils(valeur) {
     const choix = donnees.tools.map(({ tool, label }) => [tool, label]);
-    if (valeur && !choix.some(([id]) => id === valeur)) choix.push([valeur, valeur + " (outil non installé ou indisponible)"]);
+    if (valeur && !choix.some(([id]) => id === valeur)) {
+      choix.push([valeur, valeur + " (outil non installé ou indisponible)"]);
+    }
     options(outil, [["", "non disponible"], ...choix]);
     outil.value = valeur;
   }
 
-  function editer(role) {
+  function editer(role, focus = false) {
     edition = role?.id;
+    if (role) confirmation = undefined;
     titre.textContent = role ? "Modifier " + role.name : "Créer un rôle";
     enregistrer.textContent = role ? "Enregistrer" : "Créer";
     annuler.hidden = !role;
@@ -113,61 +196,145 @@ export function monter(racine, actions) {
     modele.value = role?.model ?? "";
     for (const entree of cases) entree.checked = role?.rights.includes(entree.value) ?? false;
     montrerDroits();
-    if (role) nom.focus();
+    if (role && focus) {
+      formulaire.scrollIntoView?.({ block: "nearest" });
+      nom.focus();
+    }
   }
+
+  function rendreListe(focusCible) {
+    liste.replaceChildren();
+    let boutonAFocus;
+    for (const role of donnees.roles) {
+      const ligne = element("li", undefined, liste);
+      ligne.classList.add("equipe-carte");
+
+      const haut = element("div", undefined, ligne);
+      haut.classList.add("equipe-carte-haut");
+      const identite = element("div", undefined, haut);
+      identite.classList.add("equipe-carte-identite");
+      element("h3", role.name, identite);
+      element("span", types[role.kind], identite).classList.add("equipe-badge");
+
+      const commandes = element("div", undefined, haut);
+      commandes.classList.add("equipe-commandes");
+      if (confirmation === role.id) {
+        const demande = element("span", "Supprimer « " + role.name + " » ?", commandes);
+        demande.classList.add("equipe-confirm-texte");
+        bouton(commandes, "Confirmer", () => {
+          const id = role.id;
+          confirmation = undefined;
+          void lancer(() => actions.remove(id), "Rôle « " + role.name + " » supprimé.", () => {
+            if (edition === id) editer();
+          });
+        }, "equipe-danger");
+        const bAnnuler = bouton(commandes, "Annuler", () => {
+          confirmation = undefined;
+          rendreListe({ id: role.id, action: "supprimer" });
+        });
+        if (focusCible?.id === role.id && focusCible.action === "annuler") boutonAFocus = bAnnuler;
+      } else {
+        bouton(commandes, "Modifier", () => {
+          editer(role, true);
+          rendreListe();
+        });
+        bouton(commandes, "Dupliquer", () => void lancer(
+          () => actions.duplicate(role.id),
+          "Rôle « " + role.name + " » dupliqué.",
+        ));
+        if (!depart.includes(role.id)) {
+          const bSupprimer = bouton(commandes, "Supprimer", () => {
+            confirmation = role.id;
+            rendreListe({ id: role.id, action: "annuler" });
+          }, "equipe-danger");
+          if (focusCible?.id === role.id && focusCible.action === "supprimer") boutonAFocus = bSupprimer;
+        }
+      }
+
+      const info = donnees.tools.find((t) => t.tool === role.tool);
+      const metas = element("div", undefined, ligne);
+      metas.classList.add("equipe-metas");
+      const texteOutil = info
+        ? info.label
+        : role.tool || "non disponible";
+      const ligneOutil = meta(metas, "Outil :", texteOutil, info ? undefined : "equipe-alerte");
+      if (!info && role.tool) element("span", "Outil non installé ou indisponible", ligneOutil);
+      const modeleChoisi = role.model || info?.model;
+      meta(metas, "Modèle :", modeleChoisi || "celui habituel de l’outil");
+      element("p", decrireDroits(role), ligne).classList.add("equipe-droits-texte");
+
+      const texteMission = element("p", role.mission, ligne);
+      texteMission.classList.add("equipe-mission");
+      if (role.mission.length > 160 || role.mission.includes("\n")) {
+        texteMission.tabIndex = 0;
+        texteMission.setAttribute("aria-label", "Mission de " + role.name);
+      }
+    }
+    boutonAFocus?.focus();
+  }
+
+  liste.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && confirmation) {
+      event.preventDefault();
+      const id = confirmation;
+      confirmation = undefined;
+      rendreListe({ id, action: "supprimer" });
+    }
+  });
 
   genre.addEventListener("change", montrerDroits);
   formulaire.addEventListener("submit", (event) => {
     event.preventDefault();
     const role = {
-      name: nom.value, mission: mission.value, kind: genre.value, tool: outil.value || null,
-      model: modele.value.trim(), rights: genre.value === "work" ? cases.filter((c) => c.checked).map((c) => c.value) : [],
+      name: nom.value,
+      mission: mission.value,
+      kind: genre.value,
+      tool: outil.value || null,
+      model: modele.value.trim(),
+      rights: genre.value === "work" ? cases.filter((c) => c.checked).map((c) => c.value) : [],
     };
-    void lancer(() => edition ? actions.update(edition, role) : actions.create(role), () => editer());
+    const estEdition = Boolean(edition);
+    const id = edition;
+    const nomAffiche = nom.value.trim();
+    void lancer(
+      () => estEdition ? actions.update(id, role) : actions.create(role),
+      estEdition ? "Rôle « " + nomAffiche + " » enregistré." : "Rôle « " + nomAffiche + " » créé.",
+      () => editer(),
+    );
   });
   affectation.addEventListener("submit", (event) => {
     event.preventDefault();
-    if (tache.value && affecte.value) void lancer(() => actions.assign(tache.value, affecte.value));
+    if (!tache.value || !affecte.value) return;
+    const idTache = tache.value;
+    const idRole = affecte.value;
+    void lancer(
+      () => actions.assign(idTache, idRole),
+      "Affectation proposée pour la tâche " + idTache + ".",
+    );
   });
 
   editer();
   vue = (prochaines) => {
     donnees = prochaines;
+    if (edition && !donnees.roles.some((r) => r.id === edition)) editer();
+    if (confirmation && !donnees.roles.some((r) => r.id === confirmation)) confirmation = undefined;
     outils(premierDessin ? donnees.tools[0]?.tool ?? "" : outil.value);
-
     premierDessin = false;
-    liste.replaceChildren();
-    for (const role of donnees.roles) {
-      const ligne = element("li", undefined, liste);
-      element("h3", role.name, ligne);
-      const info = donnees.tools.find((t) => t.tool === role.tool);
-      element("p", types[role.kind] + " · " + (info?.label ?? (role.tool || "non disponible")), ligne);
-      if (!info) element("p", role.tool ? "Outil non installé ou indisponible" : "Outil non disponible", ligne);
-      element("p", "Modèle : " + (role.model || info?.model || "non disponible"), ligne);
-      const permis = droits.filter(([id]) => role.rights.includes(id)).map(([, texte]) => texte);
-      element("p", permis.length ? "Droits maximum : " + permis.join(", ") : "Lecture seule", ligne);
-      element("p", role.mission, ligne).classList.add("equipe-mission");
-      const commandes = element("div", undefined, ligne);
-      commandes.classList.add("equipe-commandes");
-      bouton(commandes, "Modifier", () => editer(role));
-      bouton(commandes, "Dupliquer", () => void lancer(() => actions.duplicate(role.id)));
+    rendreListe();
 
-      if (!depart.includes(role.id)) {
-        bouton(commandes, "Supprimer", () => void lancer(() => actions.remove(role.id), () => {
-          if (edition === role.id) editer();
-        }));
-      }
-    }
     const ancienneTache = tache.value;
     const ancienRole = affecte.value;
     const taches = donnees.tasks ?? [];
     const roles = donnees.roles.filter((role) => role.kind !== "plan" && donnees.tools.some((t) => t.tool === role.tool));
     options(tache, [["", "Choisir une tâche"], ...taches.map(({ id, objective }) => [id, id + " · " + objective])]);
-    options(affecte, [["", "Choisir un rôle"], ...roles.map(({ id, name }) => [id, name])]);
+    options(affecte, [["", "Choisir un rôle"], ...roles.map(({ id, name, kind }) => [id, name + " (" + types[kind] + ")"])]);
     if (taches.some(({ id }) => id === ancienneTache)) tache.value = ancienneTache;
     if (roles.some(({ id }) => id === ancienRole)) affecte.value = ancienRole;
     affectation.hidden = !taches.length;
+    videAffectation.hidden = Boolean(taches.length);
     proposer.disabled = !roles.length;
+    noteAffectation.hidden = !taches.length || Boolean(roles.length);
+    noteAffectation.textContent = "Aucun rôle de développement ou de vérification n’a d’outil disponible.";
   };
 }
 

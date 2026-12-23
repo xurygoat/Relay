@@ -3,12 +3,10 @@ import { randomUUID } from "node:crypto";
 import { statSync } from "node:fs";
 import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
-import { fileURLToPath } from "node:url";
+import { helperCommand, powershell } from "./aide.ts";
 import { redact } from "./redact.ts";
 
 const limit = 1024 * 1024;
-const helper = fileURLToPath(new URL("./terminal-host.ps1", import.meta.url));
-const powershell = path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
 
 interface Options {
   project: string;
@@ -67,8 +65,8 @@ export class Terminals {
     const command = [file, ...(args ?? (file === powershell ? ["-NoProfile"] : []))].map(quote).join(" ");
     if (command.length >= 32767) throw new Error("Commande trop longue.");
     cwd = path.resolve(cwd);
-    const child = spawn(powershell, ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-      "-File", helper, String(process.pid)], { windowsHide: true, shell: false, cwd: path.dirname(helper) });
+    const child = spawn(...helperCommand("terminal", "terminal-host.ps1", String(process.pid)),
+      { windowsHide: true, shell: false, cwd: import.meta.dirname });
     const id = randomUUID();
     const info: Info = { id, project, cwd, origin, command: redact(command), hostPid: child.pid, state: "active" };
     const session = { info, child, buffer: Buffer.alloc(limit), end: 0 };
@@ -76,14 +74,16 @@ export class Terminals {
     const decoder = new StringDecoder("utf8");
     let pending = "", error = "", code: number | undefined;
     let timer: NodeJS.Timeout | undefined;
+    /** Lecteur encore occupé par l'avis précédent. */
+    let busy: Promise<void> | undefined;
     const notify = () => {
       timer = undefined;
       if (!this.sessions.has(id)) return;
       const wait = this.onData?.(id);
       if (wait) {
         child.stdout.pause();
-        const resume = () => child.stdout.resume();
-        void wait.then(resume, resume);
+        const resume = () => { busy = undefined; child.stdout.resume(); };
+        busy = wait.then(resume, resume);
       }
     };
     const append = (text: string) => {
@@ -126,11 +126,14 @@ export class Terminals {
         info.state = "error";
         info.error = redact(error.trim() || "Aide du terminal interrompue.");
       }
-      if (timer) {
-        clearTimeout(timer);
-        notify();
-      }
-      this.onExit?.({ ...info });
+      // Le dernier avis attend la fin du précédent : une aide rapide peut se fermer pendant qu'il est lu.
+      const unread = timer !== undefined;
+      clearTimeout(timer);
+      const last = () => {
+        if (unread) notify();
+        this.onExit?.({ ...info });
+      };
+      if (busy) void busy.then(last); else last();
     });
     child.stdin.write(JSON.stringify({ command, cwd, cols, rows }) + "\n");
     return id;

@@ -4,12 +4,13 @@ import * as fichiers from "./fichiers.js";
 import * as journal from "./journal.js";
 import * as memoire from "./memoire.js";
 import * as mesures from "./mesures.js";
+import { ouvrirPanneau } from "./reglages.js";
 import * as terminal from "./terminal.js";
 import * as timeline from "./timeline.js";
 
 /** « agir(nom, donnees, signal) » parle au moteur pour le projet courant. */
-export function panneaux({ barre, main, agir, erreur, rafraichir }) {
-  const boutons = new Map(), ouverts = new Map();
+export function panneaux({ barre, main, agir, erreur, rafraichir, retenir = () => {} }) {
+  const boutons = new Map(), ouverts = new Map(), onglets = new Map();
   let projet = "", vue = {}, choisi = "discussion";
 
   /** Redessine seulement si les données ont changé : une saisie en cours reste en place. */
@@ -21,8 +22,8 @@ export function panneaux({ barre, main, agir, erreur, rafraichir }) {
   const ECRANS = {
     suivi: ["Suivi", (boite, appel) => {
       timeline.monter(boite, { setDue: async (task, date) => { await appel("setDue", { task, date }); } });
-      const dessiner = siChange((plans) => timeline.dessiner({ plans, signaux: [] }));
-      return { actualiser: async () => dessiner((await appel("timeline")).plans) };
+      const dessiner = siChange(timeline.dessiner);
+      return { actualiser: async () => dessiner(await appel("timeline")) };
     }],
     fichiers: ["Fichiers", (boite, appel) => {
       const demonter = fichiers.monter(boite, {
@@ -70,7 +71,7 @@ export function panneaux({ barre, main, agir, erreur, rafraichir }) {
       };
       boite.addEventListener("mesures:plafond", plafond);
       const horloge = setInterval(() => { if (!boite.hidden) actualiser().catch(() => {}); }, 5000);
-      return { actualiser, demonter: () => clearInterval(horloge) };
+      return { actualiser, demonter: () => { clearInterval(horloge); boite.removeEventListener("mesures:plafond", plafond); } };
     }],
     terminal: ["Terminal", ouvrirTerminaux],
   };
@@ -105,7 +106,7 @@ export function panneaux({ barre, main, agir, erreur, rafraichir }) {
       ouvrir: async (taille) => { const t = await appel("terminalOpen", taille); setTimeout(() => void lire(t.id)); return t; },
       envoyer: (id, texte) => appel("terminalSend", { id, texte }),
       redimensionner: (id, cols, rows) => appel("terminalResize", { id, cols, rows }),
-      fermer: (id) => appel("terminalClose", { id }), lister,
+      fermer: (id) => appel("terminalClose", { id }), changements: (id) => appel("terminalChanges", { id }), lister,
     });
     return {
       demonter: ecran.demonter, reprendre: ecran.actualiser,
@@ -123,6 +124,7 @@ export function panneaux({ barre, main, agir, erreur, rafraichir }) {
 
   function montrer(nom, focus = false) {
     choisi = nom;
+    if (projet && onglets.get(projet) !== nom) { onglets.set(projet, nom); retenir({ tab: nom }); }
     for (const [n, b] of boutons) { b.setAttribute("aria-selected", String(n === nom)); b.tabIndex = n === nom ? 0 : -1; }
     for (const boite of main.querySelectorAll(":scope > [role=tabpanel]")) boite.hidden = boite.id !== `p-${nom}`;
     if (focus) boutons.get(nom).focus();
@@ -168,7 +170,7 @@ export function panneaux({ barre, main, agir, erreur, rafraichir }) {
     e.preventDefault();
     const carte = document.getElementById(decodeURIComponent(lien.getAttribute("href").slice(1)));
     if (!carte) return erreur("Cette tâche n'est plus affichée.");
-    if (main.contains(carte)) montrer("discussion");
+    if (main.contains(carte)) montrer("discussion"); else ouvrirPanneau("taches");
     carte.scrollIntoView({ block: "nearest" });
     carte.focus();
   });
@@ -184,9 +186,11 @@ export function panneaux({ barre, main, agir, erreur, rafraichir }) {
         for (const nom of ouverts.keys()) document.getElementById(`p-${nom}`).replaceChildren();
         ouverts.clear();
         projet = nouveau;
-        montrer(nouveau ? choisi : "discussion");
+        // Chaque projet retrouve son onglet, même après une fermeture de Relay.
+        if (nouveau && !onglets.has(nouveau)) onglets.set(nouveau, boutons.has(v.display?.tab) ? v.display.tab : "discussion");
+        montrer(onglets.get(nouveau) ?? "discussion");
       } else actualiser();
-      const attente = (v.pending?.length ?? 0) + (v.tasks ?? []).filter((t) => t.accepted && ["uncertain", "awaiting_approval"].includes(t.state)).length + (v.plans?.length ?? 0) + (v.card ? 1 : 0);
+      const attente = (v.pending?.length ?? 0) + (v.tasks ?? []).filter((t) => t.accepted && (["uncertain", "awaiting_approval"].includes(t.state) || t.handover || ["allow", "x"].includes(t.exchange?.next))).length + (v.plans?.length ?? 0) + (v.card ? 1 : 0);
       boutons.get("discussion").textContent = attente ? `Discussion (${attente})` : "Discussion";
       boutons.get("memoire").textContent = v.memories ? `Mémoire (${v.memories})` : "Mémoire";
     },

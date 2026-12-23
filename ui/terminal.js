@@ -119,7 +119,7 @@ function dessinerLigne(r, cases, curseur, montre) {
 }
 
 // Le pont fournit les métadonnées et transmet les fragments dans l'ordre reçu du moteur.
-export function monter(racine, { ouvrir, envoyer, redimensionner, fermer, lister }) {
+export function monter(racine, { ouvrir, envoyer, redimensionner, fermer, changements, lister }) {
   const prefixe = "relay-terminal-" + ++numero;
   const palette = styles(prefixe);
   const sessions = new Map(), dessinees = new Map();
@@ -147,10 +147,12 @@ export function monter(racine, { ouvrir, envoyer, redimensionner, fermer, lister
   erreur.hidden = true;
   const panneau = el("div", "terminal-panneau");
   panneau.id = prefixe + "-panneau";
-  const aide = el("p", "terminal-aide", "Tab et Maj+Tab sont envoyées au terminal. Appuie sur Échap puis sur Tab ou Maj+Tab pour en sortir.");
+  const aide = el("p", "terminal-aide", "Échap puis Tab (ou Maj+Tab) pour sortir du terminal.");
   aide.id = prefixe + "-aide";
-  const manuel = el("p", "terminal-aide", "Ce terminal est ouvert dans ton vrai projet, pas dans une copie. Tes commandes le modifient tout de suite.");
+  const manuel = el("p", "terminal-aide", "Ouvert dans ton vrai projet : tes commandes le modifient tout de suite.");
+  manuel.title = "Ce terminal est ouvert dans ton vrai projet, pas dans une copie. Tes commandes le modifient tout de suite.";
   manuel.hidden = true;
+  const pied = el("div", "terminal-pied");
   const fenetre = el("div", "terminal-fenetre");
   fenetre.tabIndex = 0;
   fenetre.setAttribute("aria-label", "Sortie et saisie du terminal");
@@ -168,6 +170,7 @@ export function monter(racine, { ouvrir, envoyer, redimensionner, fermer, lister
       const terminal = await ouvrir(taille);
       if (!detruit && !fermes.has(terminal.id)) {
         choisir(fusionner(terminal, depart));
+        fenetre.hidden = false;
         fenetre.focus();
       }
     } catch (e) { signaler(e); }
@@ -175,7 +178,8 @@ export function monter(racine, { ouvrir, envoyer, redimensionner, fermer, lister
   });
   const fermerBouton = bouton("Fermer", async () => {
     const s = active;
-    if (!s) return;
+    if (!s || s.fermeture) return;
+    if (s.etat === "actif" && !window.confirm("Ce terminal est encore actif. Le fermer arrêtera son programme. Continuer ?")) return;
     const focus = document.activeElement === fermerBouton || document.activeElement === s.onglet;
     s.fermeture = true;
     peint();
@@ -198,10 +202,37 @@ export function monter(racine, { ouvrir, envoyer, redimensionner, fermer, lister
     try { await navigator.clipboard.writeText(texte); resultat.textContent = "Sélection copiée."; }
     catch { signaler("La copie n’a pas été autorisée par le navigateur."); }
   });
+  // Demandé par X : rien n'est relevé pendant qu'une commande tourne.
+  const changes = bouton("Fichiers changés", async () => {
+    const s = active;
+    if (!s) return;
+    changes.disabled = true;
+    try {
+      const r = await changements(s.id);
+      if (detruit || active !== s) return;
+      const groupes = [["Ajouté", r.added], ["Modifié", r.modified], ["Supprimé", r.deleted]].filter(([, f]) => f.length);
+      const total = groupes.reduce((n, [, f]) => n + f.length, 0);
+      const notes = [total > 200 && `${total - 200} autres fichiers ne sont pas montrés.`, !r.complete && "Relevé incomplet : ce projet est trop grand, ou un dossier est illisible."].filter(Boolean);
+      const fichiers = groupes.flatMap(([mot, f]) => f.map((nom) => el("li", "", `${mot} : ${nom}`))).slice(0, 200);
+      const liste = el("ul", "");
+      liste.append(...fichiers);
+      changesListe.replaceChildren(el("p", "terminal-aide", total ? "Depuis l’ouverture de ce terminal, par toi ou par Relay :" : "Aucun fichier changé depuis l’ouverture de ce terminal."),
+        ...(total ? [liste] : []), ...notes.map((n) => el("p", "terminal-aide", n)));
+      changesListe.hidden = false;
+      peint();
+    } catch (e) { signaler(e); }
+    finally { changes.disabled = !active; }
+  });
+  changes.title = "Compare les fichiers du projet avec leur état à l’ouverture de ce terminal";
+  const changesListe = el("div", "terminal-changements");
+  changesListe.setAttribute("role", "status");
+  changesListe.hidden = true;
   const revenir = bouton("Quitter la saisie", () => (active?.onglet ?? nouveau).focus());
+  revenir.className = "terminal-sortie";
+  pied.append(aide, revenir);
   barre.append(onglets, nouveau);
-  outils.append(recherche, precedent, suivant, copier, fermerBouton);
-  panneau.append(infos, manuel, outils, resultat, fenetre, aide, revenir);
+  outils.append(recherche, precedent, suivant, copier, changes, fermerBouton);
+  panneau.append(infos, manuel, outils, resultat, changesListe, fenetre, pied);
   bloc.append(barre, erreur, panneau);
   racine.replaceChildren(bloc);
 
@@ -254,15 +285,20 @@ export function monter(racine, { ouvrir, envoyer, redimensionner, fermer, lister
     selection = "";
     recherche.value = "";
     resultat.textContent = "";
+    changesListe.hidden = true;
     peint();
   }
 
   function ajuster(s) {
     const rect = mesure.getBoundingClientRect();
     if (!fenetre.clientWidth || !rect.width || !rect.height) return;
+    const style = globalThis.getComputedStyle?.(fenetre);
+    const largeur = fenetre.clientWidth - (parseFloat(style?.paddingLeft) || 0) - (parseFloat(style?.paddingRight) || 0);
+    const hauteur = fenetre.clientHeight - (parseFloat(style?.paddingTop) || 0) - (parseFloat(style?.paddingBottom) || 0);
+    if (largeur <= 0 || hauteur <= 0) return;
     taille = {
-      cols: Math.max(1, Math.min(1000, Math.floor(fenetre.clientWidth * 10 / rect.width))),
-      rows: Math.max(1, Math.min(1000, Math.floor(fenetre.clientHeight / rect.height))),
+      cols: Math.max(1, Math.min(1000, Math.floor(largeur * 10 / rect.width))),
+      rows: Math.max(1, Math.min(1000, Math.floor(hauteur / rect.height))),
     };
     if (s?.etat !== "actif" || s.fermeture || (s.cols === taille.cols && s.rows === taille.rows)) return;
     const { cols, rows } = taille;
@@ -288,20 +324,33 @@ export function monter(racine, { ouvrir, envoyer, redimensionner, fermer, lister
     ajuster(s);
     for (const t of sessions.values()) {
       const nom = t.ecran.titre || t.commande || "Terminal";
-      const etiquette = (ORIGINES[t.origine] ?? "non disponible") + " · " + nom;
+      const suffixe = t.etat === "fini" ? " (fini)" : t.etat === "erreur" ? " (erreur)" : "";
+      const etiquette = (ORIGINES[t.origine] ?? "non disponible") + " · " + nom + suffixe;
       if (t.etiquette !== etiquette) { t.etiquette = etiquette; t.onglet.textContent = etiquette; }
+      t.onglet.dataset.etat = t.etat ?? "";
       t.onglet.setAttribute("aria-selected", String(t === s));
       t.onglet.tabIndex = t === s ? 0 : -1;
     }
+    const vide = !s;
+    bloc.classList.toggle("terminal-vide", vide);
+    onglets.hidden = vide;
+    outils.hidden = vide;
+    resultat.hidden = vide;
+    fenetre.hidden = vide;
+    pied.hidden = vide;
     panneau.setAttribute("role", s ? "tabpanel" : "group");
     if (s) panneau.setAttribute("aria-labelledby", s.onglet.id);
     else panneau.removeAttribute("aria-labelledby");
     const etat = s ? (ETATS[s.etat] ?? "non disponible") : "Aucun terminal ouvert.";
-    const info = s ? [etat, s.detail, s.commande, ORIGINES[s.origine] ?? "non disponible"]
-      .filter(Boolean).join(" · ") : etat;
+    const nom = s ? (s.ecran.titre || s.commande || "Terminal") : "";
+    const commande = s && s.commande && s.commande !== nom ? s.commande : "";
+    const info = s ? [etat, s.detail, commande].filter(Boolean).join(" · ") : etat;
     if (infos.textContent !== info) infos.textContent = info;
-    manuel.hidden = s?.origine !== "toi";
+    manuel.hidden = vide || s.origine !== "toi";
     fermerBouton.disabled = !s || s.fermeture;
+    fermerBouton.title = s?.etat === "actif"
+      ? "Arrête le programme actif et ferme le terminal"
+      : "Ferme l’onglet du terminal";
     recherche.disabled = precedent.disabled = suivant.disabled = copier.disabled = !s;
     if (!s) {
       lignes.replaceChildren();

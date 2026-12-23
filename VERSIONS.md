@@ -4,6 +4,18 @@ Chaque version reste dans [sa branche](https://github.com/xurygoat/Relay/branche
 
 > **Versions 0.1.0 à 0.3.0 :** lance les tests seulement avec `npm test`. La commande `node --test` seule peut aussi lancer un essai avec un vrai modèle, qui utilise ton quota Claude. Corrigé dans la 0.3.1.
 
+## v0.4.0 : Des agents qui collaborent, et un commit local
+
+- Un agent peut poser une question à un collègue, débattre avec lui ou lui passer la main. En mode manuel, chaque échange demande un accord. Un accord entre agents ne valide rien et ne donne aucun droit.
+- On peut écrire à un agent pendant son travail.
+- Après la validation d'une tâche, Relay peut préparer un commit Git local, limité aux fichiers de la tâche. Rien n'est envoyé sur Internet.
+- Plus d'actions par phrase, contenu des fichiers texte joints transmis aux agents, plan complet visible avant l'accord, et tests du projet trouvés et proposés.
+- Utilisation au clavier et zoom de 150 % contrôlés dans Chrome.
+- Sécurité : corrections faites après une relecture par Codex. L'accord porte sur les changements réellement affichés, l'accès à la page ne passe plus par un cookie, et les secrets sont mieux masqués. Codex n'a pas encore confirmé que ces corrections suffisent.
+- Testé sous Windows : 414 tests, 413 réussis, aucun échec, 1 ignoré (les liens symboliques, que le compte de test ne peut pas créer). Tous les agents y sont simulés ou utilisent de faux modèles.
+
+Limites : les tests du projet ne sont pas encore isolés du reste du PC. La collaboration n'a pas été essayée avec de vrais modèles. Une version plus ancienne de Relay ne peut pas relire les données créées par celle-ci : garder une copie du dossier de données avant de changer de version.
+
 ## v0.3.1 : Essai réel séparé des tests
 
 Même code que la 0.3.0, qui passe 239 tests sur 239 sous Windows. Un seul fichier de contrôle change de place.

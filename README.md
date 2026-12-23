@@ -27,13 +27,25 @@ Double-clique sur `relay.cmd`. Il faut Node 22.18 ou plus récent. La fenêtre n
 | Mesures | Lancements, tokens, quotas et mémoire du PC, sans conversion entre eux |
 | Terminal | Ton terminal, dans ton vrai projet. Aucun agent n'y a accès |
 
-Écris `@Nova` au début d'un message pour confier le travail à un rôle, et **Joindre** pour montrer un fichier. Atlas peut aussi proposer une action de Relay, comme lancer ou valider : rien ne se fait avant ton clic sur **Confirmer**. Le bouton **…** d'un projet permet de le renommer, de l'archiver ou d'indiquer son nouveau dossier.
+Écris `@Nova` au début d'un message pour confier le travail à un rôle, et **Joindre** pour donner un fichier texte du projet. Un fichier qui semble contenir un secret est refusé. Atlas peut aussi proposer une action de Relay, comme lancer ou valider : rien ne se fait avant ton clic sur **Confirmer**. En pause ou au plafond, Relay comprend encore seul quelques phrases, comme « reprends ». Le bouton **…** d'un projet permet de le renommer, de l'archiver ou d'indiquer son nouveau dossier.
 
 **Points de retour**, sur la carte d'une tâche, remet la copie de l'agent à un moment précédent. **Réglages** change le thème, la densité et les panneaux.
+
+## Les agents entre eux
+
+- Un agent peut poser une question à un collègue, débattre avec lui, ou proposer de lui passer la main. En mode manuel, chaque échange attend ton accord. Au plus quatre réponses par tâche, réglable en bas de page.
+- Un accord entre agents ne valide rien et ne donne aucun droit. Si le débat ne se règle pas, Atlas tranche, ou toi pour une tâche risquée.
+- **Écrire à Nova**, sur une tâche, envoie un message à l'agent pendant son travail.
+
+## Git
+
+Après ta validation, **Enregistrer dans Git** prépare un commit limité aux fichiers de la tâche. Tu vois d'abord la branche, les fichiers et le message. Rien n'est envoyé sur Internet. Relay refuse dès qu'un cas est douteux, par exemple si tu as déjà préparé les mêmes fichiers.
 
 Relay garde ses données dans `%LOCALAPPDATA%\Relay`.
 
 ## Sécurité
+
+- Chaque carte de tâche dit si la protection est **isolée et vérifiée**, ou **standard et partielle**. Dans le plan, tu peux exiger l'isolation : sans preuve, Relay refuse le lancement. Avant de lancer Codex, Relay contacte une adresse extérieure (`example.com`, à changer dans **Réglages**) pour vérifier qu'Internet est bloqué. Il n'envoie aucun fichier.
 
 - Claude Code est lancé en mode restreint, sans terminal ni accès au Web. Il ne peut donc lancer ni commande, ni test.
 - Codex n'a ni terminal ni accès direct aux fichiers. Il passe par les outils de Relay, et ses réglages ne sont pas modifiés.
@@ -46,13 +58,14 @@ Relay garde ses données dans `%LOCALAPPDATA%\Relay`.
 ## Limites
 
 - Relay peut lancer les tests prévus dans le plan, un accord à chaque fois. Ils tournent dans une copie jetable, mais ne sont pas isolés du reste du PC. Un dossier `node_modules` est relié à celui de ton projet, les autres dépendances ne le sont pas.
+- Les échanges entre agents et les demandes en phrases libres sont testés avec de faux modèles seulement.
 - Les points de retour demandent Git. Sans lui, le reste fonctionne. Le terminal demande Windows.
 - Projet limité à 20 000 fichiers et 500 Mo, sans compter `.git` et `node_modules`.
 - Technologie provisoire : TypeScript sur Node et une page web locale. Le choix final reste ouvert.
 
 ## Développement
 
-`node --test test/*.test.ts` lance les tests. Ceux de Claude Code et de Codex utilisent les vrais programmes avec un faux modèle, sans quota. `npm install`, puis `npm run types`, contrôle les types.
+`node --test test/*.test.ts` lance les tests. Ceux de Claude Code et de Codex utilisent les vrais programmes avec un faux modèle, sans quota. Ne lance pas `node --test` sans liste de fichiers. Les scripts de `essais-reels/` utilisent ton quota et exigent `--avec-quota`. `npm install`, puis `npm run types`, contrôle les types.
 
 | Fichier | Rôle |
 |---|---|
@@ -68,6 +81,11 @@ Relay garde ses données dans `%LOCALAPPDATA%\Relay`.
 | `src/memory.ts`, `src/team.ts`, `src/timeline.ts` | Mémoire, équipe, étapes et dates |
 | `src/history.ts`, `src/measures.ts`, `src/files.ts` | Journal, mesures, lecture du projet |
 | `src/terminal.ts`, `src/terminal-host.ps1` | Terminal de X |
+| `src/exchange.ts` | Questions, débats et passation entre agents |
+| `src/commands.ts` | Demandes en phrases libres |
+| `src/git-commit.ts` | Commit local d'une tâche validée |
+| `src/attachments.ts`, `src/redact.ts` | Fichiers joints, secrets masqués |
+| `src/application.ts`, `src/aide.ts` | Lien avec une future fenêtre Windows en Rust |
 | `src/app.ts`, `src/server.ts`, `ui/` | Page locale. `ui/panneaux.js` tient les onglets |
 
 ## Licence et statut

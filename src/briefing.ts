@@ -1,6 +1,7 @@
 // Consigne remise à un agent : son contrat et ce qui lui sert, jamais toute la discussion.
 import type { LaunchContext } from "./adapter.ts";
-import type { Contract, Run, Task } from "./types.ts";
+import { handoverText, recall } from "./exchange.ts";
+import type { Contract, Exchange, Handover, Run, Task } from "./types.ts";
 
 /** Tailles maximales, en caractères. Le contrat, lui, n'est jamais coupé. */
 export const LIMITS = { goal: 500, summary: 600, files: 20, remark: 2000, comments: 6000, diff: 60_000 };
@@ -12,12 +13,19 @@ export interface BriefingInput {
   goal?: string;
   /** Demandes de X, de la plus ancienne à la plus récente. */
   comments: string[];
+  /** Messages de X pas encore reçus : toujours entiers, sans limite commune avec les remarques. */
+  notes?: string[];
   /** Ce qui n'allait pas au dernier essai. */
   problems?: string[];
   handoffs?: LaunchContext["handoffs"];
   /** Un agent a déjà travaillé sur cette tâche. */
   started?: boolean;
   diff?: string;
+  /** Échanges déjà terminés sur cette tâche. */
+  exchanges?: Exchange[];
+  handover?: Handover;
+  /** Un autre agent ou un autre outil a travaillé avant : la suite ne dépend pas de sa conversation. */
+  takeover?: { from: string; files: string[]; last: string };
 }
 
 const clip = (s: string, max: number) => (s.length <= max ? s : s.slice(0, max).trimEnd() + " […]");
@@ -41,8 +49,18 @@ export function briefing(b: BriefingInput): string {
     if (b.started) parts.push("Cette tâche a déjà été commencée. Regarde l'état réel des fichiers avant de continuer, et garde ce qui est bon.");
   }
 
+  if (b.role === "work" && b.takeover) {
+    const { from, files, last } = b.takeover;
+    parts.push([`Tu prends la suite de ${from}. Fichiers déjà changés dans la copie : ${files.slice(0, LIMITS.files).join(", ") || "aucun"}${files.length > LIMITS.files ? ` et ${files.length - LIMITS.files} autres` : ""}.`,
+      last && `Son dernier message : ${clip(last, LIMITS.summary)}`].filter(Boolean).join("\n"));
+  }
+  if (b.role === "work" && b.handover) parts.push(handoverText(b.handover));
+  const settled = recall(b.exchanges ?? []);
+  if (settled.length) parts.push(`Déjà discuté entre agents, à ne pas rouvrir sans fait nouveau :\n${bullets(settled)}`);
+
   const comments = recent(b.comments);
   if (comments.length) parts.push(`Remarques de X, de la plus ancienne à la plus récente :\n${bullets(comments)}`);
+  if (b.role === "work" && b.notes?.length) parts.push(`Nouveaux messages de X, à suivre en priorité. Ton périmètre et tes droits ne changent pas :\n${bullets(b.notes)}`);
   if (b.problems?.length) {
     const title = b.role === "work" ? "À corriger, d'après le dernier essai" : "Problèmes trouvés à la vérification précédente. Contrôle qu'ils sont corrigés";
     parts.push(`${title} :\n${bullets(b.problems.map((p) => clip(p, LIMITS.remark)))}`);

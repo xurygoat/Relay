@@ -68,7 +68,7 @@ test("X modifie, inverse et retire des tâches", () => {
 test("consignes : outils proposés seulement s'il y a un choix, plan modifié et refus transmis", () => {
   const ctx = (over: Partial<LaunchContext>): LaunchContext => ({ taskId: "", role: "plan", agent: atlas, workspace: "", done: [], comments: [], request: "Bonjour", ...over });
   assert.match(planSystem(ctx({ tools: both })), /"claude" \(Claude Code\) ou "codex" \(Codex\)/);
-  assert.doesNotMatch(planSystem(ctx({ tools: both.slice(0, 1) })), /outil/);
+  assert.doesNotMatch(planSystem(ctx({ tools: both.slice(0, 1) })), /« outil »|"outil"/);
   assert.equal(planUser(ctx({})), "Bonjour");
   const text = planUser(ctx({ openPlan: make([t({ perimetre: ["docs"] }), t({ apres: [1] })], 6), planProblem: "Raison" }));
   assert.deepEqual(JSON.parse(text.split("\n").find((l) => l.startsWith("{"))!).taches.map((x: any) => x.apres), [[], [1]]);
@@ -182,4 +182,15 @@ test("changer d'outil : Atlas repart avec les derniers messages, pas avec la con
   assert.deepEqual(seen[2]!.history, ["X : Un", "Atlas : Réponse 1", "X : Deux", "Atlas : Réponse 2"]);
   assert.match(planUser(seen[2]!), /Réponse 2[\s\S]*Trois/);
   await e.close();
+});
+
+test("changer l'outil d'une tâche garde les rôles choisis par X", () => {
+  const tools = [{ tool: "claude", label: "Claude Code" }, { tool: "codex", label: "Codex" }];
+  const [t] = toContracts({ resume: "r", taches: [{ objectif: "Corriger", perimetre: ["src"], criteres: ["Corrigé"], outil: "claude", risquee: true }] }, atlas, 0, tools).tasks as any[];
+  const mine = [{ ...t, contract: { ...t.contract, agent: { name: "Ada", tool: "claude", model: "opus" }, reviewer: { name: "Zoé", tool: "codex" } } }];
+  const same = editPlan(mine, t.taskId, { risky: true }, tools)[0]!.contract;
+  assert.deepEqual([same.agent, same.reviewer], [mine[0].contract.agent, mine[0].contract.reviewer]);
+  const moved = editPlan(mine, t.taskId, { tool: "codex" }, tools)[0]!.contract;
+  assert.deepEqual([moved.agent, moved.reviewer], [{ name: "Ada", tool: "codex" }, { name: "Zoé", tool: "claude" }]);
+  assert.equal(editPlan(mine, t.taskId, { risky: false }, tools)[0]!.contract.reviewer, undefined);
 });

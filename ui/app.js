@@ -1,7 +1,8 @@
-import { agir, ecouter, etatDesOutils, voir } from "./pont.js";
+import { agir, destination, ecouter, etatDesOutils, voir } from "./pont.js";
 import { planUi } from "./plan.js";
 import { panneaux } from "./panneaux.js";
-import { pointsUi } from "./points.js";
+import { changesUi, pointsUi } from "./points.js";
+import { commitUi } from "./commit.js";
 import { composer } from "./composer.js";
 import { appliquer, monter as monterReglages } from "./reglages.js";
 const $ = (id) => document.getElementById(id);
@@ -17,6 +18,8 @@ function el(tag, props = {}, ...kids) {
   return n;
 }
 let view = {}, live = {}, status = {}, current = localStorage.getItem("project") ?? "", drawn = {};
+/** Projet dessiné, et dernière tâche ouverte dans ce projet. */
+let shown = "", openTask = "";
 
 const call = (name, data = {}) => agir(name, { project: current, ...data });
 let toastTimer;
@@ -26,20 +29,40 @@ function toast(text) {
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => { $("toast").hidden = true; }, 8000);
 }
-/** Lance une action, bloque le bouton pendant ce temps, montre l'erreur. */
+/** Le projet que X a sous les yeux. Pendant un changement de projet, les cartes affichées sont encore celles de l'ancien. */
+const affiche = () => view.project || current;
+/**
+ * Lance une action dans le projet affiché au moment du clic. Une fenêtre passe son propre « project », celui de son
+ * ouverture : deux projets peuvent avoir chacun leur T1.
+ * Bloque le bouton pendant ce temps, montre l'erreur.
+ */
 async function act(button, name, data, onError = toast) {
+  const place = button && !button.closest("dialog") ? { key: button.dataset.key, box: button.closest("#asks, #tasks, #feed") } : null;
   if (button) button.disabled = true;
-  try { return await call(name, data); } catch (e) { onError(e.message); } finally { if (button?.isConnected) button.disabled = false; await refresh(); }
+  try { return await call(name, { project: affiche(), ...data }); } catch (e) { onError(e.message); } finally { if (button?.isConnected) button.disabled = false; await refresh(); if (place) backTo(place.box, place.key); }
+}
+/**
+ * Au clavier, le bouton utilisé peut disparaître avec sa carte. Le focus va alors sur la zone, jamais sur un autre
+ * bouton : un second appui sur Entrée ne doit pas accepter la demande suivante.
+ */
+function backTo(box, key) {
+  if (document.activeElement !== document.body || document.querySelector("dialog[open]")) return;
+  const same = key && [...document.querySelectorAll("[data-key]")].find((n) => n.dataset.key === key && !n.disabled && n.checkVisibility());
+  const zone = box?.childElementCount && box.checkVisibility() ? box : $("asks").childElementCount && $("asks").checkVisibility() ? $("asks") : $("feed");
+  (same || zone).focus({ preventScroll: !same });
 }
 const button = (text, name, data, cls = "") => el("button", { type: "button", textContent: text, className: cls, "data-key": `${name}:${JSON.stringify(data)}`, on: (e) => act(e.currentTarget, name, data) });
 
 // --- Rafraîchir -------------------------------------------------------------
-let loading = false, again = false;
+let loading = null, again = false;
 /** Projets dont le dossier ou le journal ne s'ouvre pas. */
 const broken = new Set();
-async function refresh() {
-  if (loading) { again = true; return; }
-  loading = true;
+function refresh() {
+  if (loading) again = true;
+  else loading = reload().finally(() => { loading = null; });
+  return loading;
+}
+async function reload() {
   try {
     do {
       again = false;
@@ -52,27 +75,29 @@ async function refresh() {
       if (wanted !== current) { again = true; continue; }
       offline(false);
       view = j;
-      if (!j.project && (current || j.projects.some((p) => !p.archived && !p.missing))) { current = j.projects.find((p) => !p.archived && !p.missing && !broken.has(p.id))?.id ?? ""; again = !!current; }
+      if (!j.project && (current || j.projects.some((p) => !p.archived && !p.missing))) { const usable = j.projects.filter((p) => !p.archived && !p.missing && !broken.has(p.id)); current = (usable.find((p) => p.id === j.display?.last) ?? usable[0])?.id ?? ""; again = !!current; }
       draw();
     } while (again);
-  } catch { offline(true); } finally { loading = false; }
+  } catch { offline(true); }
 }
 function offline(v) { $("offline").hidden = !v; for (const id of ["send", "add", "pause"]) $(id).disabled = v; }
 
-const ecrans = panneaux({ barre: $("tabs"), main: document.querySelector("main"), agir, erreur: toast, rafraichir: refresh });
+/** Le moteur retient où X en est dans le projet courant. Un échec ici ne gêne pas le travail. */
+const retenir = (change = {}) => { if (current) call("saveDisplay", change).catch(() => {}); };
+const ecrans = panneaux({ barre: $("tabs"), main: document.querySelector("main"), agir, erreur: toast, rafraichir: refresh, retenir });
 const message = composer({ el, agir, erreur: toast, $ });
 monterReglages(document.body, {
   lire: () => call("readPreferences"),
   enregistrer: async (valeur, projet) => { await agir("savePreferences", { valeur, projet }); await refresh(); },
 });
-ecouter({
+void ecouter({
   message: (e) => {
     if (e.t === "terminal") return ecrans.message(e);
     if (e.t === "delta" && e.project === current) { live[e.run] = (live[e.run] ?? "") + e.text; drawLive(); }
     if (e.t === "error") toast(e.text);
     if (e.t === "change" && (!e.project || e.project === current)) refresh();
   },
-  ouvert: () => { refresh(); ecrans.reprendre(); },
+  ouvert: () => { live = {}; drawLive(); refresh(); ecrans.reprendre(); },
   coupe: () => offline(true),
 });
 
@@ -97,7 +122,7 @@ function draw() {
   put("projects", [v.projects, current], () => v.projects.filter((p) => !p.archived).map((p) => el("div", { className: "project" },
     el("button", { type: "button", textContent: p.name, title: p.dir, "aria-current": String(p.id === current), on: () => {
       if (p.missing) return openProject(p);
-      broken.delete(p.id); current = p.id; localStorage.setItem("project", current); live = {}; drawn.feed = ""; refresh();
+      broken.delete(p.id); current = p.id; localStorage.setItem("project", current); retenir(); live = {}; drawn.feed = ""; refresh();
     } }),
     el("button", { type: "button", className: "link", textContent: "…", title: `Options de ${p.name}`, "aria-label": `Options de ${p.name}`, on: () => openProject(p) }))));
   const archived = v.projects.filter((p) => p.archived);
@@ -109,8 +134,8 @@ function draw() {
   if (on) {
     $("mode").value = v.mode;
     $("pause").textContent = v.paused ? "Reprendre" : "Tout mettre en pause";
-    $("send").textContent = v.atlas ? "Atlas répond" : "Envoyer";
-    $("send").disabled = !!v.atlas || v.paused;
+    // Toujours actif : « reprends », « stop » ou « mets le plafond à 50 lancements » marchent même quand Atlas ne peut pas répondre.
+    $("send").disabled = false;
   }
   tools();
   const plans = v.plans ?? [], feedData = [current, v.feed, plans.map((p) => p.taskIds.map((id) => v.tasks.find((t) => t.id === id))), v.mode];
@@ -125,13 +150,29 @@ function draw() {
   if (!on) { message.vider(); for (const id of ["asks", "tasks"]) { $(id).replaceChildren(); drawn[id] = ""; } $("footer").textContent = ""; return; }
   // Ce qui attend X passe devant, dans la discussion.
   const toDecide = v.tasks.filter((t) => t.accepted && t.state === "awaiting_approval");
-  put("asks", [v.pending, v.tasks.filter((t) => t.state === "uncertain"), toDecide, v.card, v.paused], () => [...(v.card ? [intentCard(v.card)] : []), ...v.pending.map(askCard), ...v.tasks.filter((t) => t.state === "uncertain").map(uncertainCard), ...toDecide.map(taskCard)]);
-  put("tasks", [v.tasks, v.mode, v.paused], () => {
+  const talks = v.tasks.filter((t) => t.exchange && ["allow", "x"].includes(t.exchange.next)), passes = v.tasks.filter((t) => t.handover);
+  put("asks", [talks, passes, v.pending, v.tasks.filter((t) => t.state === "uncertain"), toDecide, v.card, v.paused], () => [...(v.card ? [intentCard(v.card)] : []), ...talks.map(talkCard), ...v.pending.map(askCard), ...passes.map(passCard), ...v.tasks.filter((t) => t.state === "uncertain").map(uncertainCard), ...toDecide.map(taskCard)]);
+  // Une carte qui arrive réduit la discussion : garder les derniers messages visibles.
+  if (low) feed.scrollTop = feed.scrollHeight;
+  put("tasks", [v.exchangeCap, v.tasks, v.mode, v.paused], () => {
     const shown = v.tasks.filter((t) => t.accepted && !toDecide.includes(t)).reverse();
     return shown.length ? shown.map(taskCard) : [el("p", { className: "muted", textContent: toDecide.length ? "La seule tâche ouverte attend ta décision, dans la discussion." : "Les tâches apparaissent ici quand tu acceptes un plan." })];
   });
   footer(v);
+  if (shown !== v.project) { shown = v.project; openTask = v.display?.task ?? ""; markTask()?.scrollIntoView({ block: "nearest" }); } else markTask();
 }
+/** Marque la carte de la dernière tâche ouverte, et la renvoie. */
+function markTask() {
+  for (const c of document.querySelectorAll('.card[id^="tache-"]')) c.toggleAttribute("data-ouverte", c.id === `tache-${openTask}`);
+  return document.querySelector(".card[data-ouverte]");
+}
+document.addEventListener("click", (e) => {
+  const id = e.target.closest?.('.card[id^="tache-"]')?.id.slice(6);
+  if (!id || id === openTask) return;
+  openTask = id;
+  markTask();
+  retenir({ project: affiche(), task: id });
+}, true);
 
 function welcome() {
   return el("div", { className: "empty" }, el("h1", { textContent: "Ajoute un premier projet" }),
@@ -140,8 +181,10 @@ function welcome() {
 }
 
 const NAMES = { claude: "Claude Code", codex: "Codex", simulation: "Simulation" };
-const openPoints = pointsUi({ el, act, $ });
-const { planCard } = planUi({ el, button, act, $, names: NAMES });
+const openDiff = changesUi({ el, act, $, pre, projet: affiche });
+const openPoints = pointsUi({ el, act, $, projet: affiche });
+const openCommit = commitUi({ el, act, $, toast, projet: affiche });
+const { planCard } = planUi({ el, button, act, call, $, names: NAMES, projet: affiche });
 function tools() {
   const s = view.settings;
   if (!s) return;
@@ -162,7 +205,9 @@ function feedNodes(v, plans) {
   const out = [];
   if (!v.feed.length) out.push(el("div", { className: "empty" }, el("h1", { textContent: "Que veux-tu changer ?" }), el("p", { textContent: "Écris ta demande en bas. Atlas lit le projet et te propose un plan. Rien n'est modifié avant ton accord." })));
   for (const f of v.feed) {
-    if (f.kind === "user" || f.kind === "agent") out.push(el("div", { className: `msg ${f.kind}` }, el("b", { textContent: `${f.who === "X" ? "Toi" : f.who}  ${time(f.time)}` }), f.text, f.files && el("p", { className: "muted", textContent: `Fichiers joints : ${f.files.join(", ")}` })));
+    if (f.kind === "user" || f.kind === "agent") out.push(el("div", { className: `msg ${f.kind}` }, el("b", { textContent: `${f.who === "X" ? "Toi" : f.who}${f.to ? ` à ${f.to}` : ""}  ${time(f.time)}` }), f.text, f.files && el("p", { className: "muted", textContent: `Fichiers joints : ${f.files.join(", ")}` })));
+    else if (f.kind === "talk") out.push(el("div", { className: "msg talk" }, el("b", { textContent: `${f.who} à ${f.to}  ${time(f.time)}${f.debate ? "  Débat" : ""}` }), f.accord !== undefined && el("span", { className: f.accord ? "yes" : "no", textContent: f.accord ? "D'accord. " : "Pas d'accord. " }), f.text));
+    else if (f.kind === "talk-end") out.push(el("p", { className: "note talk", textContent: f.text }));
     else if (f.kind === "plan") out.push(planCard(f, v, plans.some((p) => p.id === f.plan)));
     else out.push(el("p", { className: f.kind, textContent: f.text }));
   }
@@ -189,13 +234,53 @@ function askCard(a) {
     a.preview && pre(a.preview),
     el("div", { className: "row" }, button("Accepter", "answer", { action: a.id, allow: true }, "main-action"), button("Refuser", "answer", { action: a.id, allow: false }, "refuse")));
 }
+/** Un échange attend X : autoriser le collègue, ou trancher un débat. */
+function talkCard(t) {
+  const x = t.exchange, id = { exchange: x.id };
+  const debate = x.kind === "debate", mine = el("button", { type: "button", textContent: x.next === "allow" ? "Répondre moi-même" : "Donner une autre réponse", "data-key": "talk" + x.id, on: () => openTalk(t) });
+  if (x.next === "allow") return el("div", { className: "card" }, el("h3", { textContent: debate ? `${x.from} veut débattre avec ${x.to}` : `${x.from} a une question pour ${x.to}` }),
+    el("p", { textContent: x.text }), x.position && el("p", { textContent: x.position }),
+    el("p", { className: "muted", textContent: `${t.id}. ${debate ? "Trois lancements au plus." : "Un lancement."} Réponses déjà utilisées : ${t.talks} sur ${view.exchangeCap}.` }),
+    el("div", { className: "row" }, button(`Laisser ${x.to} répondre`, "exchangeAllow", id, "main-action"), mine, button("Continuer sans réponse", "exchangeStop", id)));
+  const last = (who) => x.turns.filter((y) => y.by === who).at(-1)?.text;
+  const side = (who, text, winner) => el("div", { className: "side" }, el("b", { textContent: who }), el("p", { textContent: text ?? "" }), button(`Suivre ${who}`, "exchangeAnswer", { ...id, winner }));
+  return el("div", { className: "card" }, el("h3", { textContent: `À toi de trancher : ${x.text}` }), el("p", { className: "muted", textContent: `${t.id}. ${x.reason}.` }),
+    el("div", { className: "sides" }, side(x.from, last(x.from) ?? x.position, "opener"), side(x.to, last(x.to), "colleague")),
+    el("div", { className: "row" }, mine, button("Couper l'échange", "exchangeStop", id)));
+}
+/** Répondre dans un échange, ou écrire à l'agent d'une tâche. */
+function openTalk(t, write = false) {
+  const box = $("d-talk").dataset;
+  // La destination est celle affichée : un autre projet ou un autre agent ne reçoit jamais ce texte.
+  box.to = JSON.stringify(destination(view.project, t, write));
+  $("talk-title").textContent = write ? `Écrire à ${t.tell.name}` : `Répondre à ${t.exchange.from}`;
+  $("talk-about").textContent = write ? (t.active ? "Il reçoit ton message pendant son travail." : "Il recevra ton message au prochain lancement.") : t.exchange.text;
+  $("d-talk").querySelector("button.main-action").textContent = write ? "Envoyer" : "Répondre";
+  $("talk-text").value = $("talk-error").textContent = "";
+  $("d-talk").showModal();
+}
+$("d-talk").querySelector("form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const { action, donnees } = JSON.parse($("d-talk").dataset.to);
+  if (await act(e.submitter, action, { ...donnees, text: $("talk-text").value }, (m) => { $("talk-error").textContent = m; })) $("d-talk").close();
+});
+/** Un agent propose de passer la main. Le contrat reste le même. */
+function passCard(t) {
+  const h = t.handover, id = { task: t.id, handover: h.id };
+  return el("div", { className: "card" }, el("h3", { textContent: `${h.from} propose de confier ${t.id} à ${h.to}` }), el("p", { className: "intent", textContent: h.text }),
+    el("p", { className: "muted", textContent: "Le périmètre et les droits ne changent pas." }),
+    !view.paused && el("div", { className: "row" }, button(`Confier à ${h.to}`, "handoverAccept", id, "main-action"), button(`Garder ${h.from}`, "handoverRefuse", id)));
+}
 /** Action proposée par Atlas : le texte vient du moteur, et rien n'est fait avant le clic. */
 function intentCard(c) {
   const [title, ...lines] = c.text.split("\n");
-  return el("div", { className: "card" }, el("h3", { textContent: `Atlas propose : ${title}` }), el("p", { className: "intent", textContent: lines.join("\n") }),
+  return el("div", { className: "card" }, el("h3", { textContent: `${c.by} propose : ${title}` }), el("p", { className: "intent", textContent: lines.join("\n") }),
     el("div", { className: "row" }, el("button", { type: "button", className: "main-action", textContent: "Confirmer", on: async (e) => {
-      const done = await act(e.currentTarget, "confirmCard", { card: c.id }), t = view.tasks?.find((x) => x.id === c.task);
+      const project = affiche(), done = await act(e.currentTarget, "confirmCard", { project, card: c.id });
+      if (affiche() !== project) return;
+      const t = view.tasks?.find((x) => x.id === c.task);
       if (done && c.name === "diff" && t) await openDiff(t);
+      if (done?.onglet) ecrans.montrer(done.onglet, true);
     } }), button("Non", "refuseCard", {})));
 }
 function uncertainCard(t) {
@@ -210,8 +295,10 @@ function uncertainCard(t) {
 
 const TONE = { awaiting_approval: "wait", uncertain: "wait", interrupted: "wait", paused: "wait", validated: "ok", failed: "bad", blocked: "bad" };
 function taskCard(t) {
-  const b = [], id = { task: t.id }, idle = !view.paused;
+  const b = [], id = { task: t.id }, idle = !view.paused, x = t.exchange;
+  const talking = t.active && x && ["colleague", "arbiter"].includes(x.next);
   const go = (text, cls = "main-action") => idle && b.push(button(text, "launch", id, cls));
+  if (talking) b.push(el("button", { type: "button", "data-key": "talk" + x.id, textContent: "Répondre moi-même", on: () => openTalk(t) }), button("Couper l'échange", "exchangeStop", { exchange: x.id }));
   if (t.active) b.push(button("Arrêter", "stop", id));
   else if (t.checking) b.push(button("Arrêter les tests", "stopChecks", id));
   else if (t.checks.length) {
@@ -226,14 +313,19 @@ function taskCard(t) {
   else if (t.state === "to_verify") { if (t.toReview) go("Faire vérifier"); else b.push(button("Vérifier à nouveau", "verify", id)); }
   else if (t.state === "awaiting_approval") b.push(el("button", { type: "button", className: "main-action", "data-key": "see" + t.id, textContent: "Voir et décider", on: () => openDiff(t) }));
   if (["validated"].includes(t.state) && t.written) b.push(el("button", { type: "button", "data-key": "see" + t.id, textContent: "Voir les changements", on: () => openDiff(t) }));
+  if (t.canCommit) b.push(el("button", { type: "button", "data-key": "commit" + t.id, textContent: "Enregistrer dans Git", on: () => openCommit(t) }));
   if (t.canUndo) b.push(button("Annuler ces changements", "undo", id));
   if (!t.active && !t.checking && ["ready", "paused", "interrupted", "failed", "blocked", "to_verify"].includes(t.state)) b.push(button("Abandonner", "cancel", id, "refuse"));
+  if (t.tell) b.push(el("button", { type: "button", "data-key": "tell" + t.id, textContent: `Écrire à ${t.tell.name}`, on: () => openTalk(t, true) }));
   if (t.points && !t.checking) b.push(el("button", { type: "button", "data-key": "points" + t.id, textContent: "Points de retour", on: () => openPoints(t) }));
   return el("div", { className: "card", id: `tache-${t.id}`, tabIndex: -1 }, el("h3", { textContent: `${t.id}. ${t.objective}` }),
-    el("p", { className: `state ${TONE[t.state] ?? ""}`, textContent: t.active ? `${t.active.name} ${t.active.role === "review" ? "vérifie" : "travaille"}` : t.checking ? "Relay lance les tests" : t.state === "ready" && t.waitsFor.length ? `Attend ${t.waitsFor.join(", ")}` : t.label[0].toUpperCase() + t.label.slice(1) }),
+    el("p", { className: `state ${TONE[t.state] ?? ""}`, textContent: talking ? (x.next === "arbiter" ? `Atlas départage ${x.from} et ${x.to}` : `${x.from} attend la réponse de ${x.to}`) : t.active && x && x.next !== "opener" ? `${x.from} attend ta réponse` : t.active ? `${t.active.name} ${t.active.role === "review" ? "vérifie" : "travaille"}` : t.checking ? "Relay lance les tests" : t.state === "ready" && t.waitsFor.length ? `Attend ${t.waitsFor.join(", ")}` : t.label[0].toUpperCase() + t.label.slice(1) }),
     !t.active && !["ready", "validated"].includes(t.state) && el("p", { className: "muted", textContent: t.reason }),
     t.checks.length > 0 && !t.active && el("div", {}, el("p", {}, `Tests à lancer sur ton PC : `, el("code", { textContent: t.checks.join(", ") })),
       !t.checking && el("p", { className: "alert", textContent: "Protection partielle : ces tests exécutent du code du projet, qui pourrait toucher au reste de ton PC. Ils tournent dans une copie jetable." })),
+    t.protection && !["validated", "cancelled"].includes(t.state) && el("p", { className: "muted", title: t.protection.detail, textContent: t.protection.ok ? "Protection : isolé, vérifié" : "Protection : standard, partielle" }),
+    t.talks > 0 && el("p", { className: "muted", textContent: `Réponses entre agents : ${t.talks} sur ${view.exchangeCap}` }),
+    t.commit && el("p", { className: "muted", textContent: `Enregistrée dans Git, commit ${t.commit}.` }),
     t.halfWritten && el("p", { className: "alert", textContent: "L'écriture dans ton projet a été coupée. Ouvre les changements et approuve encore pour la terminer." }),
     t.outside.length > 0 && !t.active && el("div", {}, el("p", { className: "alert", textContent: `L'agent voulait aussi modifier : ${t.outside.join(", ")}` }), button("Autoriser et relancer", "widen", id)),
     b.length > 0 && el("div", { className: "row" }, ...b));
@@ -247,35 +339,15 @@ function footer(v) {
   put("footer", parts, () => [...parts.map((p) => el("span", { textContent: p })), el("button", { type: "button", className: "link", textContent: "Changer le plafond", on: changeCap })]);
 }
 function changeCap() {
-  const box = $("footer"), n = el("input", { type: "number", min: 0, value: view.cap.launches, "aria-label": "Lancements par jour" }), m = el("input", { type: "number", min: 0, value: Math.round(view.cap.workMs / 60000), "aria-label": "Minutes par jour" });
+  const project = affiche(), box = $("footer"), n = el("input", { type: "number", min: 0, value: view.cap.launches, "aria-label": "Lancements par jour" }), m = el("input", { type: "number", min: 0, value: Math.round(view.cap.workMs / 60000), "aria-label": "Minutes par jour" }), k = el("input", { type: "number", min: 0, value: view.exchangeCap, "aria-label": "Réponses entre agents par tâche" });
   drawn.footer = "";
-  const save = el("button", { type: "button", textContent: "Enregistrer", on: async () => { await act(null, "cap", { launches: n.value, minutes: m.value }); drawn.footer = ""; refresh(); } });
-  box.replaceChildren(n, "lancements par jour", m, "minutes par jour", save);
+  const save = el("button", { type: "button", textContent: "Enregistrer", on: async () => { await act(null, "cap", { project, launches: n.value, minutes: m.value }); await act(null, "exchangeCap", { project, perTask: k.value }); drawn.footer = ""; refresh(); } });
+  box.replaceChildren(n, "lancements par jour", m, "minutes par jour", k, "réponses entre agents par tâche", save);
   drawn.footer = JSON.stringify("édition");
   n.focus();
 }
 
 // --- Fenêtres ---------------------------------------------------------------
-async function openDiff(t) {
-  const r = await act(null, "diff", { task: t.id });
-  if (!r) return;
-  $("diff-title").textContent = `${t.id}. ${t.objective}`;
-  $("diff").replaceChildren(
-    ...(t.review ? [el("p", { textContent: `Avis de ${t.review.by} : ${t.review.detail}` })] : []),
-    ...(r.proofs.length ? [el("h3", { textContent: "Preuves" }), el("ul", {}, ...r.proofs.map((p) => el("li", { textContent: `${p.label} : ${p.status}${p.kind === "manual" ? ", à vérifier par toi" : ""}` })))] : []),
-    ...(r.conflicts.length ? [el("p", { className: "alert", textContent: `Ces fichiers ont aussi changé dans ton projet depuis le début : ${r.conflicts.join(", ")}. Relay ne les écrasera pas. Choisis « Recommencer à zéro » pour repartir de ta version.` })] : []),
-    ...(r.files.length ? r.files.flatMap((f) => [el("h3", {}, el("code", { textContent: f.path }), ` ${f.kind}, +${f.added} −${f.removed}`), pre(f.text)]) : [el("p", { textContent: "Aucun fichier n'a été modifié." })]));
-  const close = el("button", { type: "button", textContent: "Fermer", on: () => $("d-diff").close() });
-  $("diff-actions").replaceChildren(close, ...(t.state === "awaiting_approval" ? [
-    el("button", { type: "button", className: "refuse", textContent: "Demander une correction", on: () => { $("d-diff").close(); $("d-reject").dataset.task = t.id; $("comment").value = ""; $("d-reject").showModal(); } }),
-    el("button", { type: "button", textContent: "Recommencer à zéro", on: async (e) => { await act(e.currentTarget, "restart", { task: t.id }); $("d-diff").close(); } }),
-    el("button", { type: "button", className: "main-action", textContent: "Approuver et écrire dans mon projet", on: async (e) => { if (await act(e.currentTarget, "approve", { task: t.id })) $("d-diff").close(); } })] : []));
-  $("d-diff").showModal();
-}
-$("d-reject").querySelector("form").addEventListener("submit", async (e) => {
-  e.preventDefault();
-  if (await act(e.submitter, "reject", { task: $("d-reject").dataset.task, comment: $("comment").value })) $("d-reject").close();
-});
 /** Nom, dossier et archives d'un projet. Rien n'est supprimé du disque. */
 function openProject(p) {
   const box = $("d-project"), error = el("p", { className: "error", role: "alert" });
@@ -306,11 +378,14 @@ $("d-add").querySelector("form").addEventListener("submit", async (e) => {
     const r = await ($("new").checked ? call("createProject", { parent: $("dir").value, name: $("new-name").value }) : call("addProject", { dir: $("dir").value }));
     current = r.project;
     localStorage.setItem("project", current);
+    retenir();
     $("d-add").close();
     await refresh();
     $("text").focus();
   } catch (x) { $("add-error").textContent = x.message; }
 });
+// Une fenêtre fermée rend le focus au bouton qui l'a ouverte, s'il existe encore.
+for (const d of document.querySelectorAll("dialog")) d.addEventListener("close", () => setTimeout(() => backTo()));
 for (const b of document.querySelectorAll("[data-close]")) b.addEventListener("click", () => b.closest("dialog").close());
 
 $("composer").addEventListener("submit", async (e) => {

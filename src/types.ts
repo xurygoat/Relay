@@ -7,8 +7,8 @@ export type TaskState =
   | "blocked" | "paused" | "interrupted" | "uncertain" | "failed" | "cancelled";
 
 export type Mode = "manual" | "auto";
-/** plan : Atlas lit le projet et propose un plan. Il n'agit jamais. */
-export type Role = "work" | "review" | "plan";
+/** plan : Atlas lit le projet et propose un plan. Il n'agit jamais. reply : un agent répond à un autre, en lecture seule. */
+export type Role = "work" | "review" | "plan" | "reply";
 export type Right = "write" | "test" | "commit";
 export type Level = "small" | "normal" | "risky";
 export type Protection = "standard" | "isolated";
@@ -81,12 +81,49 @@ export interface Run {
   agent: AgentRef;
   contractVersion: number;
   protectionVerified: boolean;
+  /** Pourquoi l'isolation n'est pas vérifiée. Absent des anciens journaux. */
+  protectionDetail?: string;
   /** Vide pour Atlas, qui ne travaille pas sur une tâche. */
   startedAt: string;
   lastEventAt: string;
   pid?: number;
+  /** Relecture dont le débat a donné raison à l'auteur : son avis favorable ne suffit plus. */
+  contested?: boolean;
+  /** Messages de X donnés dans la consigne de départ. */
+  notes?: string[];
+  /** Pour le rôle « reply ». */
+  exchangeId?: string;
   ended?: { outcome: string; workMs: number; workMsIsMinimum: boolean };
 }
+
+/** Échange entre deux agents pendant une tâche. Un accord entre agents ne vaut jamais celui de X. */
+export interface Exchange {
+  id: string;
+  taskId: string;
+  /** Exécution de l'agent qui a ouvert l'échange. */
+  runId: string;
+  kind: "question" | "debate";
+  from: string;
+  to: string;
+  text: string;
+  /** Proposition de départ, pour un débat. */
+  position?: string;
+  turns: { by: string; text: string; accord?: boolean }[];
+  /** Qui doit parler. « allow » : X accepte d'abord le lancement du collègue. */
+  next: "allow" | "colleague" | "opener" | "arbiter" | "x" | "closed";
+  /** X a laissé le collègue répondre. */
+  allowed?: boolean;
+  /** Pourquoi X doit choisir. */
+  reason?: string;
+  outcome?: "answered" | "agreed" | "conceded" | "atlas" | "x" | "stopped" | "failed" | "cut";
+  /** Avis retenu à la fin d'un débat. */
+  winner?: "opener" | "colleague";
+  result?: string;
+}
+
+/** Un agent propose de confier la suite. Rien ne change sans un clic de X. */
+/** « id » est celui de l'exécution qui l'a proposée. */
+export interface Handover { id: string; from: string; to: string; text: string; status: "proposed" | "accepted" | "refused" }
 
 export interface Evidence {
   by: string;
@@ -113,6 +150,8 @@ export interface Task {
   acceptedVersion: number;
   evidence: Evidence[];
   comments: string[];
+  /** Messages de X que l'agent n'a pas encore reçus, dans l'ordre. */
+  unread?: { id: string; text: string }[];
   activeRun?: string;
   /** Test du projet commencé et pas encore fini. */
   checking?: string;
@@ -124,6 +163,11 @@ export interface Task {
   /** Fichiers écrits dans le projet de X. « done » manque si l'écriture a été coupée. */
   applied?: { files: FileChange[]; done?: boolean };
   undone?: boolean;
+  handover?: Handover;
+  /** Après un débat avec le vérificateur, seuls les avis donnés à partir de ce rang comptent. */
+  reviewFrom?: number;
+  /** Commit local créé par X pour cette tâche. Annuler la tâche ne l'efface pas. */
+  commit?: { id: string; branch: string };
 }
 
 export interface State {
@@ -138,6 +182,9 @@ export interface State {
   tokens: Record<string, Tokens>;
   quotas: Record<string, Quota>;
   plans: Plan[];
+  exchanges: Exchange[];
+  /** Réponses de collègues permises par tâche. */
+  exchangeCap: number;
   /** Souvenirs proposés par les agents, en attente de X. */
   memory: EntreeMemoire[];
   atlasRun?: string;

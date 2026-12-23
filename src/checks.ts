@@ -64,9 +64,9 @@ export function launcher(attach?: (pid: number, startedAt: number) => Promise<Jo
       }
       let job: Job;
       // Pas de groupe : le test n'a jamais reçu l'ordre de partir.
-      try { job = await group; } catch { killTree(child); return; }
+      try { job = await group; } catch (e) { killTree(child); throw e; }
       await job.kill();
-    })();
+    })().catch((e) => { stopping = undefined; throw e; });
     const begin = () => { if (!stopping) child.stdin.end(JSON.stringify({ file, args })); };
     if (group) group.then(begin, (e) => child.emit("error", new Error(`Relay n'a pas pu enfermer ce programme, il ne l'a donc pas lancé. ${e.message}`)));
     else begin();

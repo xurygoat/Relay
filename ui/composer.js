@@ -9,7 +9,7 @@ export function composer({ el, agir, erreur, $ }) {
 
   function dessiner() {
     $("joints").replaceChildren(...joints.map((f) => el("span", { className: "joint" }, f,
-      el("button", { type: "button", className: "link", textContent: "×", "aria-label": `Retirer ${f}`, on: () => { joints.splice(joints.indexOf(f), 1); dessiner(); } }))));
+      el("button", { type: "button", className: "link", textContent: "×", "aria-label": `Retirer ${f}`, on: () => { joints.splice(joints.indexOf(f), 1); dessiner(); $("joindre").focus(); } }))));
   }
   async function chercher() {
     const n = ++tour;

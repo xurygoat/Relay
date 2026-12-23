@@ -9,8 +9,16 @@ function afficherPanneaux() {
     if (!visibles[nom] && panneau.contains(document.activeElement)) bouton.focus();
     panneau.hidden = !visibles[nom];
     bouton.setAttribute("aria-expanded", String(visibles[nom]));
+    bouton.title = `${visibles[nom] ? "Masquer" : "Afficher"} le panneau ${noms[nom]}`;
   }
   page.dataset.panneaux = Object.keys(noms).filter((nom) => visibles[nom]).join(" ");
+}
+
+/** Montre un panneau caché, par exemple pour suivre un lien vers une tâche. */
+export function ouvrirPanneau(nom) {
+  if (etroit.matches) for (const autre of Object.keys(noms)) visibles[autre] = false;
+  visibles[nom] = true;
+  afficherPanneaux();
 }
 
 let affichage = {};
@@ -60,16 +68,14 @@ export function monter(racine, { lire, enregistrer }) {
     panneau.id ||= `panneau-${nom}`;
     const commande = bouton(noms[nom], () => {
       const ouvrir = !visibles[nom];
-      if (ouvrir && etroit.matches) {
-        for (const autre of Object.keys(noms)) visibles[autre] = false;
-      }
-      visibles[nom] = ouvrir;
-      afficherPanneaux();
+      if (ouvrir) ouvrirPanneau(nom);
+      else { visibles[nom] = false; afficherPanneaux(); }
       if (ouvrir) {
         panneau.tabIndex = -1;
         panneau.focus();
       }
     });
+    commande.className = "bouton-panneau";
     commande.setAttribute("aria-controls", panneau.id);
     panneau.addEventListener("keydown", (e) => {
       if (e.key !== "Escape" || e.defaultPrevented) return;
@@ -90,6 +96,10 @@ export function monter(racine, { lire, enregistrer }) {
   const formulaire = element("form");
   const portee = element("select");
   portee.autofocus = true;
+  const aidePortee = element("p", "« Tous les projets » s’applique par défaut. « Ce projet » remplace ces valeurs pour le projet ouvert.");
+  aidePortee.id = "aide-portee";
+  aidePortee.className = "muted";
+  portee.setAttribute("aria-describedby", aidePortee.id);
   const labelPortee = element("label", "Réglages pour");
   labelPortee.append(portee);
   const choix = element("fieldset");
@@ -109,16 +119,37 @@ export function monter(racine, { lire, enregistrer }) {
   });
   ouvrir.setAttribute("aria-haspopup", "dialog");
   barre.append(ouvrir);
+  const confirmation = element("p");
+  confirmation.className = "confirmation-reglages";
+  confirmation.setAttribute("role", "status");
+  confirmation.setAttribute("aria-live", "polite");
+  let chronoConfirmation;
+  function confirmer(message) {
+    clearTimeout(chronoConfirmation);
+    confirmation.textContent = message;
+    chronoConfirmation = setTimeout(() => { confirmation.textContent = ""; }, 3500);
+  }
   actions.append(annuler, sauver);
-  formulaire.append(labelPortee, choix, erreur, actions);
+  formulaire.append(labelPortee, aidePortee, choix, erreur, actions);
   dialogue.append(titre, formulaire);
-  racine.append(dialogue);
+  racine.append(dialogue, confirmation);
   afficherPanneaux();
+
+  const adresse = element("input");
+  adresse.name = "adresse";
+  adresse.spellcheck = false;
+  const isolation = element("fieldset");
+  const labelAdresse = element("label", "Adresse contactée");
+  labelAdresse.append(adresse);
+  isolation.append(element("legend", "Vérifier l’isolation"), labelAdresse,
+    element("p", "Avant de lancer Codex, Relay ouvre cette page depuis la zone protégée pour vérifier qu’elle est bloquée, puis sans protection pour vérifier qu’elle existe. Aucun fichier ni message n’est envoyé."));
+  isolation.lastChild.className = "muted";
+  formulaire.insertBefore(isolation, erreur);
 
   let lecture, enCours = false;
   function occuper(occupe) {
     enCours = occupe;
-    portee.disabled = choix.disabled = sauver.disabled = annuler.disabled = occupe;
+    portee.disabled = choix.disabled = isolation.disabled = sauver.disabled = annuler.disabled = occupe;
   }
   dialogue.addEventListener("cancel", (e) => { if (enCours) e.preventDefault(); });
   dialogue.addEventListener("close", () => ouvrir.focus());
@@ -135,6 +166,8 @@ export function monter(racine, { lire, enregistrer }) {
     const actuel = local
       ? (Object.hasOwn(preferences.projets, projet) ? preferences.projets[projet] : {})
       : preferences.general;
+    isolation.hidden = local;
+    adresse.value = lecture.adresse ?? "";
     choix.replaceChildren(element("legend", "Apparence"));
     for (const [cle, texte, options] of champs) {
       const label = element("label", texte);
@@ -176,11 +209,13 @@ export function monter(racine, { lire, enregistrer }) {
       const trouve = options.find(([valeur]) => String(valeur) === valeurs.get(cle));
       if (trouve) saisie[cle] = trouve[0];
     }
+    if (!projet) saisie.adresse = adresse.value.trim();
     erreur.textContent = "";
     occuper(true);
     try {
       await enregistrer(saisie, projet);
       dialogue.close();
+      confirmer("Réglages enregistrés.");
     } catch (e) {
       erreur.textContent = e?.message || "Impossible d’enregistrer les réglages.";
     } finally {

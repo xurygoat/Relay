@@ -1,39 +1,295 @@
 .relay-timeline {
   min-inline-size: 0;
   overflow-wrap: anywhere;
+  color: var(--text);
 }
 
-.relay-timeline section + section {
+.relay-timeline .signal-overdue {
+  margin: 0 0 12px;
+  padding: 8px 12px;
+  border: 1px solid var(--bad);
+  border-inline-start-width: 4px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--bad) 12%, var(--up));
+  color: var(--text);
+  font-weight: 600;
+}
+
+.relay-timeline .plan-section + .plan-section {
   margin-block-start: 2rem;
+  padding-block-start: 1.5rem;
+  border-block-start: 1px solid var(--line);
 }
 
-.relay-timeline ul {
-  padding-inline-start: 1.5rem;
+.relay-timeline .plan-header {
+  margin-block-end: 1rem;
+  padding: 12px 14px;
+  background: var(--bar);
+  border: 1px solid var(--line);
+  border-radius: 8px;
 }
 
-.relay-timeline li + li {
+.relay-timeline h2.plan-title {
+  display: block;
+  margin: 0 0 10px;
+  padding: 0;
+  border: 0;
+  background: none;
+  font-size: 18px;
+  line-height: 1.3;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.relay-timeline .plan-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.relay-timeline .progress-bar {
+  inline-size: 100%;
+  block-size: 10px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--bg);
+  accent-color: var(--accent);
+  overflow: hidden;
+  appearance: none;
+}
+
+.relay-timeline .progress-bar::-webkit-progress-bar {
+  background: var(--bg);
+  border-radius: 999px;
+}
+
+.relay-timeline .progress-bar::-webkit-progress-value {
+  background: var(--accent);
+  border-radius: 999px;
+}
+
+.relay-timeline .progress-bar::-moz-progress-bar {
+  background: var(--accent);
+  border-radius: 999px;
+}
+
+.relay-timeline .progress-counts {
+  margin: 0;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.relay-timeline .progress-hint {
+  margin: 0;
+  font-size: 13px;
+  color: var(--soft);
+}
+
+.relay-timeline .stage-block {
   margin-block-start: 1rem;
+  padding: 12px;
+  background: var(--bar);
+  border: 1px solid var(--line);
+  border-radius: 8px;
 }
 
-.relay-timeline form,
-.relay-timeline label {
+.relay-timeline .stage-title,
+.relay-timeline .history-title {
+  margin: 0 0 10px;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.relay-timeline .task-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.relay-timeline .task-card {
+  margin: 0;
+  padding: 12px 14px;
+  background: var(--up);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+
+.relay-timeline .task-card.task-overdue {
+  border-color: var(--bad);
+  border-inline-start-width: 4px;
+}
+
+.relay-timeline .task-head {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: .5rem;
+  justify-content: space-between;
+  gap: 6px 10px;
+  margin-block-end: 6px;
 }
 
-.relay-timeline input,
-.relay-timeline button {
+.relay-timeline .task-title {
+  color: var(--text);
+}
+
+.relay-timeline .overdue-badge {
+  display: inline-block;
+  padding: 2px 8px;
+  border: 1px solid var(--bad);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--bad) 14%, var(--up));
+  color: var(--bad);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.relay-timeline .task-meta p {
+  margin: 4px 0;
+  color: var(--text);
+}
+
+.relay-timeline .task-block {
+  color: var(--warn);
+}
+
+.relay-timeline .task-due-readonly {
+  margin: 8px 0 0;
+  padding-block-start: 8px;
+  border-block-start: 1px solid var(--line);
+  font-size: 14px;
+  color: var(--soft);
+}
+
+.relay-timeline .due-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-block-start: 10px;
+  padding-block-start: 10px;
+  border-block-start: 1px solid var(--line);
+}
+
+.relay-timeline .due-label {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  flex: 1 1 220px;
+  min-inline-size: 0;
+  font-size: 14px;
+}
+
+.relay-timeline .due-form input,
+.relay-timeline .due-form button {
   max-inline-size: 100%;
 }
 
-.relay-timeline pre {
+.relay-timeline .due-status {
+  margin: 0;
+  flex: 1 0 100%;
+  font-size: 13px;
+  color: var(--soft);
+}
+
+.relay-timeline .history-block {
+  margin-block-start: 1.5rem;
+  padding-block-start: 1rem;
+  border-block-start: 1px solid var(--line);
+}
+
+.relay-timeline .history-item {
+  margin-block-start: 8px;
+  background: var(--up);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  overflow: hidden;
+}
+
+.relay-timeline .history-item > summary {
+  cursor: pointer;
+  padding: 10px 12px;
+  font-weight: 600;
+  color: var(--text);
+  list-style-position: inside;
+}
+
+.relay-timeline .history-item > summary:hover {
+  background: var(--hover);
+}
+
+.relay-timeline .history-item[open] > summary {
+  border-block-end: 1px solid var(--line);
+}
+
+.relay-timeline .muted-line {
+  margin: 0;
+  padding: 10px 12px;
+  color: var(--soft);
+}
+
+.relay-timeline .diff-list {
+  list-style: none;
+  margin: 0;
+  padding: 8px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.relay-timeline .diff-row {
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg);
+}
+
+.relay-timeline .diff-row.diff-unknown {
+  border-color: var(--warn);
+  border-inline-start-width: 3px;
+}
+
+.relay-timeline .diff-label {
+  display: block;
+  margin-block-end: 4px;
+  font-size: 13px;
+  color: var(--text);
+}
+
+.relay-timeline .diff-values {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.relay-timeline .diff-before,
+.relay-timeline .diff-after {
+  margin: 0;
+  padding: 2px 6px;
+  border-radius: 4px;
+  font-size: 14px;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 
+.relay-timeline .diff-before {
+  background: color-mix(in srgb, var(--bad) 14%, transparent);
+}
+
+.relay-timeline .diff-after {
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+}
+
+.relay-timeline .diff-prefix {
+  font-weight: 600;
+  color: var(--soft);
+}
+
 .relay-timeline :focus-visible {
-  outline: 2px solid currentColor;
+  outline: 2px solid var(--accent);
   outline-offset: 2px;
 }

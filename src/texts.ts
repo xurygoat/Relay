@@ -22,6 +22,8 @@ export const TEXTS = {
   review_read_only: "Un vérificateur peut seulement lire",
   bad_path: "Chemin invalide",
   unverified_protection: "Protection partielle : ce programme pourrait toucher au reste de l'ordinateur",
+  passed_on: "L'agent a proposé de passer la main : il ne peut plus rien changer",
+  talk_open: "Une modification attend encore une réponse. Attends-la avant de passer la main.",
   stopping: "Arrêt demandé : aucune nouvelle action",
   refused_by_user: "Refusé par X",
   accepted_by_user: "Accepté par X",
@@ -44,6 +46,14 @@ export const TEXTS = {
   program_alive: "Le programme de l'agent semble encore actif",
   stale: "Les fichiers ont changé depuis la vérification : la preuve est obsolète",
   cycle: "Les dépendances tournent en rond",
+  // Échanges entre agents
+  note_late: "Ton message est arrivé trop tard : reprends la tâche pour qu'il en tienne compte",
+  note_unread: "Ton message n'a pas encore été lu : l'agent doit reprendre la tâche",
+  note_moved: "Cette tâche a changé d'agent ou de contrat. Rouvre la fenêtre pour lui écrire",
+  exchange_manual: "Tu es passé en mode manuel : à toi de trancher",
+  exchange_cap: "Le plafond d'échanges de cette tâche est atteint",
+  exchange_open: "Le débat reste ouvert après deux réponses",
+  exchange_risky: "La tâche est risquée : c'est à toi de trancher",
   // Raisons d'état
   checks_again: "Les tests sont à refaire ou à passer",
   created: "Contrat à compléter ou à accepter",

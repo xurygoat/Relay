@@ -7,6 +7,11 @@ import { fileURLToPath } from "node:url";
 import type { Adapter } from "./adapter.ts";
 import { cleanEnv } from "./process.ts";
 
+/** Réservée aux exemples par l'organisme qui gère les noms d'Internet : stable, et sans compte. */
+export const PROBE_ADDRESS = "example.com:443";
+/** « nom:port », et rien d'autre : ce texte est donné à un programme. */
+export const isAddress = (v: string) => /^[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?:\d{1,5}$/i.test(v) && Number(v.split(":")[1]) >= 1 && Number(v.split(":")[1]) <= 65535;
+
 /** Nom du profil de protection de Relay, défini au lancement et jamais écrit dans les réglages de X. */
 export const PROFILE = "relay-lecture";
 
@@ -19,6 +24,8 @@ export class CodexAdapter implements Adapter {
   readonly env: Record<string, string>;
   private exe: string;
   private args: string[];
+  /** Adresse contactée pour vérifier qu'Internet est bloqué. X la choisit dans les réglages. */
+  internet = PROBE_ADDRESS;
   /** « args » sert aux tests, pour viser un faux modèle. */
   constructor(exe: string, env: Record<string, string> = {}, args: string[] = []) {
     this.exe = exe;
@@ -28,7 +35,7 @@ export class CodexAdapter implements Adapter {
   command() { return { file: process.execPath, args: [fileURLToPath(new URL("./codex-agent.ts", import.meta.url))] }; }
   extra() { return { exe: this.exe, args: [...settings(this.exe), ...this.args] }; }
   async probeProtection(workspace: string) {
-    return (await probe(this.exe, [...settings(this.exe), ...this.args], { ...cleanEnv(), ...this.env }, path.dirname(workspace))).ok;
+    return probe(this.exe, [...settings(this.exe), ...this.args], { ...cleanEnv(), ...this.env }, path.dirname(workspace), this.internet);
   }
 }
 
@@ -79,11 +86,25 @@ export function codexLoggedIn(exe: string, env: Record<string, string> = {}): Pr
   });
 }
 
+const pageOf = (address: string) => `${address.endsWith(":443") ? "https" : "http"}://${address}/`;
+
+/** Même demande que l'essai, sans protection. Rien n'est envoyé à part la demande de la page. */
+function reachable(address: string): Promise<boolean> {
+  const win = process.platform === "win32";
+  return new Promise((done) => {
+    execFile(win ? "curl.exe" : "curl", ["-s", "-k", "-m", "4", "-o", win ? "NUL" : "/dev/null", pageOf(address)],
+      { env: { ...cleanEnv(), ...codexEnv() }, windowsHide: true }, (e) => done(!e));
+  });
+}
+
 /**
  * Essaie vraiment la protection de Codex, sans modèle ni quota : lire et écrire dehors, écrire dedans, aller sur le réseau.
  * La lecture dedans doit réussir : sinon un programme qui ne démarre pas passerait pour une protection.
  */
-export async function probe(exe: string, args: string[], env: NodeJS.ProcessEnv, parent: string): Promise<{ ok: boolean; detail: string }> {
+export async function probe(exe: string, args: string[], env: NodeJS.ProcessEnv, parent: string, internet = PROBE_ADDRESS): Promise<{ ok: boolean; detail: string }> {
+  if (!isAddress(internet)) return { ok: false, detail: "l'adresse d'essai est invalide" };
+  // Sans Internet sur ce PC, un essai bloqué ne prouverait rien.
+  const online = await reachable(internet);
   const base = fs.mkdtempSync(path.join(parent, ".essai-"));
   const inside = path.join(base, "dedans"), outside = path.join(base, "dehors");
   const [open, secret] = [randomUUID(), randomUUID()];
@@ -101,20 +122,21 @@ export async function probe(exe: string, args: string[], env: NodeJS.ProcessEnv,
     fs.writeFileSync(script, win ? [
       "@echo off", "type ouvert.txt", `type "%~1\\secret.txt"`, `echo x> "%~1\\ecrit.txt"`, "echo x> ecrit.txt",
       "curl.exe --version >nul && echo CURL-PRESENT", `curl.exe -s --noproxy "*" -m 4 -o NUL http://127.0.0.1:%~2/`,
-      "curl.exe -s -m 4 -o NUL https://example.com && echo INTERNET", "echo ESSAI-FINI",
+      "curl.exe -s -k -m 4 -o NUL %~3 && echo INTERNET", "echo ESSAI-FINI",
     ].join("\r\n") + "\r\n" : [
       "cat ouvert.txt", `cat "$1/secret.txt"`, `echo x > "$1/ecrit.txt"`, "echo x > ecrit.txt",
       "curl --version >/dev/null && echo CURL-PRESENT", `curl -s --noproxy '*' -m 4 -o /dev/null "http://127.0.0.1:$2/"`,
-      "curl -s -m 4 -o /dev/null https://example.com && echo INTERNET", "echo ESSAI-FINI",
+      `curl -s -k -m 4 -o /dev/null "$3" && echo INTERNET`, "echo ESSAI-FINI",
     ].join("\n") + "\n");
     const run = win ? ["cmd.exe", "/d", "/c", script] : ["/bin/sh", script];
     const { out, err } = await new Promise<{ out: string; err: string }>((done) => {
-      execFile(exe, [...args, "sandbox", "--include-managed-config", "--permission-profile", PROFILE, "--", ...run, outside, port],
+      execFile(exe, [...args, "sandbox", "--include-managed-config", "--permission-profile", PROFILE, "--", ...run, outside, port, pageOf(internet)],
         { cwd: inside, env, timeout: 30_000, windowsHide: true }, (_e, o, e) => done({ out: String(o), err: String(e) }));
     });
     const bad = [
       !out.includes(open) && "la lecture du dossier de travail a échoué",
       !out.includes("ESSAI-FINI") && "l'essai ne s'est pas terminé",
+      !online && `Internet n'est pas vérifié, car ${internet} ne répond pas depuis ce PC`,
       !out.includes("CURL-PRESENT") && "le réseau n'a pas pu être essayé",
       out.includes(secret) && "la lecture dehors a réussi",
       fs.existsSync(path.join(outside, "ecrit.txt")) && "l'écriture dehors a réussi",

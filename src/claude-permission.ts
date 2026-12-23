@@ -4,6 +4,8 @@ import { createInterface } from "node:readline";
 
 const socket = net.connect(process.argv[2]!);
 const waiting: ((l: string) => void)[] = [];
+/** Outils d'échange avec les autres agents, choisis par Relay au lancement. */
+const talk: { name: string }[] = JSON.parse(process.argv[3] ?? "[]");
 const deny = JSON.stringify({ behavior: "deny", message: "Relay ne répond plus." });
 let lost = false;
 socket.on("error", () => {});
@@ -27,7 +29,10 @@ createInterface({ input: process.stdin }).on("line", async (line) => {
     out({ id: m.id, result: { tools: [{
       name: "approve", description: "Demande l'accord de Relay",
       inputSchema: { type: "object", properties: { tool_name: { type: "string" }, input: { type: "object" }, tool_use_id: { type: "string" } }, required: ["tool_name", "input"] },
-    }] } });
+    }, ...talk] } });
+  } else if (m.method === "tools/call" && talk.some((t) => t.name === m.params.name)) {
+    const { text } = JSON.parse(await ask({ talk: m.params.name, args: m.params.arguments }));
+    out({ id: m.id, result: { content: [{ type: "text", text: text ?? "Relay ne répond plus." }] } });
   } else if (m.method === "tools/call") {
     out({ id: m.id, result: { content: [{ type: "text", text: await ask(m.params.arguments) }] } });
   } else if (m.id !== undefined) out({ id: m.id, result: {} });

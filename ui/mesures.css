@@ -1,47 +1,154 @@
 
 .relay-mesures {
+  container-type: inline-size;
+  display: grid;
+  gap: 0.75rem;
+  max-width: 52rem;
   overflow-wrap: anywhere;
 }
 
-.relay-mesures form,
-.relay-mesures-barres,
-.relay-mesures-barres label {
+.relay-mesures-sections {
+  display: grid;
+  gap: 0.75rem;
+}
+
+.relay-mesures-carte {
+  background: var(--up);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 0.85rem 1rem;
   display: grid;
   gap: 0.5rem;
 }
 
-.relay-mesures form {
-  justify-items: start;
+.relay-mesures .relay-mesures-carte h3 {
+  margin: 0;
+  font-size: 15px;
+}
+
+.relay-mesures-sous-titre {
+  margin: 0.5rem 0 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.relay-mesures-meta,
+.relay-mesures-note {
+  margin: 0;
+  font-size: 13px;
+  color: var(--soft);
+}
+
+.relay-mesures-statut {
+  margin: 0;
+  font-weight: 600;
+  color: var(--accent-text);
+}
+
+.relay-mesures-statut[data-statut="near"] {
+  color: var(--warn);
+}
+
+.relay-mesures-statut[data-statut="reached"] {
+  color: var(--bad);
+}
+
+.relay-mesures-barres,
+.relay-mesures-barre,
+.relay-mesures-champ {
+  display: grid;
+  gap: 0.3rem;
 }
 
 .relay-mesures-barres {
-  width: min(100%, 30rem);
+  gap: 0.6rem;
+}
+
+.relay-mesures-barre span {
+  font-size: 14px;
 }
 
 .relay-mesures progress {
   width: 100%;
+  accent-color: var(--accent);
 }
 
-.relay-mesures input {
-  width: min(8rem, 100%);
+.relay-mesures-champs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 0.6rem 1rem;
+  margin-top: 0.25rem;
+}
+
+.relay-mesures-champ {
+  font-size: 13px;
+  color: var(--soft);
+}
+
+.relay-mesures-champ input {
+  width: min(8.5rem, 100%);
+  color: var(--text);
 }
 
 .relay-mesures dl {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
-  gap: 0.25rem 1rem;
+  gap: 0.3rem 1rem;
+  margin: 0;
+}
+
+.relay-mesures dt {
+  color: var(--soft);
 }
 
 .relay-mesures dd {
   margin: 0;
 }
 
-@media (max-width: 28rem) {
+.relay-mesures-repli summary {
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 15px;
+  list-style-position: outside;
+  margin-left: 1rem;
+}
+
+.relay-mesures-repli summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+.relay-mesures-repli[open] summary {
+  margin-bottom: 0.35rem;
+}
+
+.relay-mesures-manquantes ul {
+  margin: 0;
+  padding-left: 1.25rem;
+  color: var(--soft);
+  font-size: 14px;
+  display: grid;
+  gap: 0.2rem;
+}
+
+@container (max-width: 28rem) {
   .relay-mesures dl {
     grid-template-columns: minmax(0, 1fr);
+    gap: 0.1rem;
   }
 
   .relay-mesures dd {
-    margin-block-end: 0.5rem;
+    margin-block-end: 0.45rem;
+  }
+
+  .relay-mesures-champs {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .relay-mesures-champ input {
+    width: 100%;
   }
 }

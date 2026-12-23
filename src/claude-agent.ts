@@ -9,6 +9,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import type { LaunchContext } from "./adapter.ts";
 import { diffText } from "./diff.ts";
+import { talkTools } from "./exchange.ts";
 import { lastJson, systemPrompt, userPrompt } from "./prompts.ts";
 
 const send = (m: object) => {
@@ -18,6 +19,10 @@ const send = (m: object) => {
   }
 };
 const answers = new Map<string, (a: { allow: boolean; reason?: string }) => void>();
+const talks = new Map<string, (text: string) => void>();
+/** Messages de X donnés à Claude et pas encore lus, dans l'ordre. */
+let notes: { id: string; text: string }[] = [];
+let tell: ((text: string) => void) | undefined;
 let claude: ChildProcess | undefined;
 
 const input = createInterface({ input: process.stdin });
@@ -25,6 +30,8 @@ input.on("line", (line) => {
   const m = JSON.parse(line);
   if (m.t === "start") void run(m).catch((e) => finish("failed", e.message));
   if (m.t === "answer") { answers.get(m.id)?.(m); answers.delete(m.id); }
+  if (m.t === "note") { notes.push(m); tell?.(m.text); }
+  if (m.t === "exchange_answer") { talks.get(m.id)?.(m.text); talks.delete(m.id); }
 });
 // Relay a disparu : fermer Claude aussi.
 input.on("close", () => { claude?.kill("SIGKILL"); process.exit(0); });
@@ -43,7 +50,8 @@ async function run(m: LaunchContext & { exe: string }) {
   const pipe = process.platform === "win32" ? `\\\\.\\pipe\\relay-${randomUUID()}` : path.join(os.tmpdir(), `relay-${randomUUID()}.sock`);
   const permissions = net.createServer((s) => {
     createInterface({ input: s }).on("line", (l) => {
-      void permission(m, JSON.parse(l)).then((r) => s.write(JSON.stringify(r) + "\n"));
+      const q = JSON.parse(l);
+      void (q.talk ? exchange(q.talk, q.args) : permission(m, q)).then((r) => s.write(JSON.stringify(r) + "\n"));
     });
     s.on("error", () => {});
   });
@@ -58,12 +66,14 @@ async function run(m: LaunchContext & { exe: string }) {
 
 /** Renvoie false si Claude s'est fermé sans rien commencer. */
 async function talk(m: LaunchContext & { exe: string }, pipe: string, session?: string): Promise<boolean> {
-  const mcp = { mcpServers: { relay: { command: process.execPath, args: [fileURLToPath(new URL("./claude-permission.ts", import.meta.url)), pipe] } } };
-  const args = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
+  const talk = talkTools(m);
+  const mcp = { mcpServers: { relay: { command: process.execPath, args: [fileURLToPath(new URL("./claude-permission.ts", import.meta.url)), pipe, JSON.stringify(talk)] } } };
+  const args = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--replay-user-messages",
     "--restricted", "--permission-mode", "manual", "--setting-sources", "",
     "--tools", m.role === "work" ? "Read,Glob,Grep,Edit,Write" : "Read,Glob,Grep",
     "--strict-mcp-config", "--mcp-config", JSON.stringify(mcp), "--permission-prompt-tool", "mcp__relay__approve",
     "--append-system-prompt", systemPrompt(m)];
+  if (talk.length) args.push("--allowedTools", talk.map((t) => `mcp__relay__${t.name}`).join(","));
   if (m.agent.model) args.push("--model", m.agent.model);
   if (session) args.push("--resume", session);
   const p = spawn(m.exe, args, { cwd: m.workspace, windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
@@ -71,7 +81,11 @@ async function talk(m: LaunchContext & { exe: string }, pipe: string, session?: 
   p.stdin.on("error", () => {});
   let errors = "", started = false, over = false, hidden = false, live = "";
   p.stderr.on("data", (d) => { errors = (errors + d).slice(-1000); });
-  p.stdin.write(JSON.stringify({ type: "user", message: { role: "user", content: userPrompt(m) } }) + "\n");
+  const write = (content: string) => { p.stdin.write(JSON.stringify({ type: "user", message: { role: "user", content } }) + "\n"); };
+  write(userPrompt(m));
+  for (const n of notes) write(n.text);
+  tell = write;
+  const spent = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
 
   const closed = new Promise<string>((r) => { p.once("error", (e) => r(e.message)); p.once("close", (c) => r(`code ${c}`)); });
   createInterface({ input: p.stdout }).on("line", (line) => {
@@ -104,6 +118,19 @@ async function talk(m: LaunchContext & { exe: string }, pipe: string, session?: 
         }
       }
     } else if (e.type === "user") {
+      // Claude renvoie chaque message quand il le lit.
+      if (e.isReplay) {
+        const c = e.message?.content;
+        let text = typeof c === "string" ? c : (Array.isArray(c) ? c : []).map((b: any) => b.text ?? "").join("");
+        // Un écho confirme un seul exemplaire de chaque message, même si X a écrit deux fois la même chose.
+        notes = notes.filter((n) => {
+          const at = text.indexOf(n.text);
+          if (at < 0) return true;
+          text = text.slice(0, at) + text.slice(at + n.text.length);
+          send({ t: "noted", id: n.id });
+          return false;
+        });
+      }
       for (const b of Array.isArray(e.message?.content) ? e.message.content : []) {
         if (b.type === "tool_result" && open.delete(b.tool_use_id)) {
           send({ t: "finished", id: b.tool_use_id, ok: b.is_error !== true, detail: b.is_error ? JSON.stringify(b.content).slice(0, 2000) : "" });
@@ -120,14 +147,19 @@ async function talk(m: LaunchContext & { exe: string }, pipe: string, session?: 
     } else if (e.type === "result") {
       // Une session introuvable donne une erreur sans aucune réponse.
       if (e.is_error && !started && session) { over = true; p.kill("SIGKILL"); return; }
-      over = started = true;
+      started = true;
+      // Un message de X attend encore : Claude continue avec lui.
+      over = e.is_error || e.subtype !== "success" || notes.length === 0;
       const u = e.usage ?? {};
-      send({ t: "usage", tokens: { input: u.input_tokens, output: u.output_tokens, cacheRead: u.cache_read_input_tokens, cacheWrite: u.cache_creation_input_tokens } });
+      for (const [k, v] of [["input", u.input_tokens], ["output", u.output_tokens], ["cacheRead", u.cache_read_input_tokens], ["cacheWrite", u.cache_creation_input_tokens]] as const) spent[k] += Number.isFinite(v) ? v : 0;
+      send({ t: "usage", tokens: spent });
       const text = String(e.result ?? "");
       if (e.is_error || e.subtype !== "success") { void finish("failed", text || `Claude Code s'est arrêté : ${e.subtype}`); return; }
+      if (!over) return;
       const json = m.role === "work" ? undefined : lastJson(text);
       if (m.role === "plan" && json?.taches) send({ t: "plan", plan: json });
       else if (m.role === "plan" && typeof json?.name === "string" && json.args) send({ t: "intent", intent: json });
+      if (m.role === "reply") send({ t: "reply", text });
       if (m.role === "review") {
         if (typeof json?.ok !== "boolean") { void finish("failed", "Le vérificateur n'a pas donné d'avis clair"); return; }
         send({ t: "verdict", ok: json.ok, detail: json.detail });
@@ -145,6 +177,14 @@ async function talk(m: LaunchContext & { exe: string }, pipe: string, session?: 
 
 /** Actions autorisées dont le résultat n'est pas encore arrivé. */
 const open = new Set<string>();
+
+/** Le moteur transmet au collègue et renvoie sa réponse. */
+function exchange(tool: string, args: unknown): Promise<{ text: string }> {
+  const id = randomUUID();
+  const answer = new Promise<{ text: string }>((r) => talks.set(id, (text) => r({ text })));
+  send({ t: "exchange", id, tool, args });
+  return answer;
+}
 
 async function permission(m: LaunchContext, q: { tool_name: string; input: any; tool_use_id?: string }) {
   const deny = (message: string) => ({ behavior: "deny", message });

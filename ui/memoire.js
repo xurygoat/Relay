@@ -1,5 +1,16 @@
 let panneau;
 
+const formatDate = new Intl.DateTimeFormat("fr", {
+  dateStyle: "medium",
+  timeStyle: "short",
+});
+
+function formaterDate(iso) {
+  const temps = Date.parse(iso);
+  if (!Number.isFinite(temps)) return iso;
+  return formatDate.format(new Date(temps));
+}
+
 function element(tag, texte) {
   const node = document.createElement(tag);
   if (texte !== undefined) node.textContent = texte;
@@ -21,14 +32,42 @@ function champ(texte, controle) {
 
 function correspond(e, recherche) {
   const terme = recherche.trim().normalize("NFC").toLocaleLowerCase("fr");
-  return [e.id, e.type, e.texte, e.date, e.source]
+  return [e.id, e.type, e.texte, e.date, formaterDate(e.date), e.source]
     .some((valeur) => valeur.normalize("NFC").toLocaleLowerCase("fr").includes(terme));
+}
+
+function badgeType(type) {
+  const estDecision = type === "décision";
+  const badge = element("span", estDecision ? "Décision" : "Fait");
+  badge.className = `memoire-type ${estDecision ? "memoire-type-decision" : "memoire-type-fait"}`;
+  return badge;
 }
 
 function ligne(e) {
   const li = element("li");
-  const meta = element("small", `${e.type} · ${e.source} · ${e.date} · ${e.id}`);
+  li.className = `memoire-entree ${e.type === "décision" ? "memoire-decision" : "memoire-fait"}`;
+  const meta = element("div");
+  meta.className = "memoire-meta";
+  meta.title = `Identifiant : ${e.id}`;
+  const source = element("span", e.source);
+  source.className = "memoire-source";
+  const date = element("time", formaterDate(e.date));
+  date.className = "memoire-date";
+  date.dateTime = e.date;
+  date.title = e.date;
+  meta.append(badgeType(e.type), source, date);
   li.append(meta, element("p", e.texte));
+  return li;
+}
+
+function ligneAnomalie(a) {
+  const li = element("li");
+  li.className = "memoire-anomalie";
+  li.append(
+    element("strong", `Ligne ${a.ligne} non utilisée par Relay`),
+    element("small", "Écrite à la main ou mal formée : elle est gardée dans le fichier, mais Relay ne l’utilise pas."),
+    element("code", a.texte),
+  );
   return li;
 }
 
@@ -36,7 +75,7 @@ function lireVue(vue) {
   const bloc = element("div");
   const liste = element("ul");
   for (const e of vue.entrees) liste.append(ligne(e));
-  for (const a of vue.anomalies) liste.append(element("li", `Ligne ${a.ligne} mal formée · ${a.texte}`));
+  for (const a of vue.anomalies) liste.append(ligneAnomalie(a));
   bloc.append(liste.childElementCount ? liste : element("p", "Mémoire vide."));
   return bloc;
 }
@@ -46,34 +85,68 @@ export function monter(racine, actions) {
   section.className = "memoire";
   section.append(element("h2", "Mémoire du projet"));
 
+  const blocPropositions = element("section");
+  blocPropositions.className = "memoire-propositions";
+  blocPropositions.hidden = true;
+  const titrePropositions = element("h3", "Propositions des agents à décider");
+  const aidePropositions = element(
+    "p",
+    "Un agent propose d’ajouter ces éléments : accepte-les pour les garder en mémoire ou refuse-les.",
+  );
+  aidePropositions.className = "memoire-aide";
+  const propositions = element("ul");
+  blocPropositions.append(titrePropositions, aidePropositions, propositions);
+
   const recherche = element("input");
   recherche.type = "search";
   const entrees = element("ul");
   const anomalies = element("ul");
-  const propositions = element("ul");
+  anomalies.hidden = true;
   const etat = element("p");
+  etat.className = "memoire-etat";
   etat.setAttribute("role", "status");
   const conflit = element("div");
   conflit.className = "memoire-conflit";
   conflit.hidden = true;
 
   const formulaire = element("form");
+  formulaire.className = "memoire-formulaire";
   const titre = element("h3", "Ajouter une entrée");
+  const apercu = element("p");
+  apercu.className = "memoire-apercu";
+  apercu.hidden = true;
   const type = element("select");
   for (const valeur of ["décision", "fait"]) {
-    const option = element("option", valeur);
+    const option = element("option", valeur === "décision" ? "Décision" : "Fait");
     option.value = valeur;
     type.append(option);
   }
   const texte = element("textarea");
   texte.required = true;
   texte.rows = 4;
+  const actionsFormulaire = element("div");
+  actionsFormulaire.className = "memoire-actions";
   const enregistrer = bouton("Ajouter", null, "submit");
+  const voirEntree = bouton("Voir l’entrée", () => {
+    if (!correction) return;
+    const cible = entrees.querySelector('[aria-current="true"]');
+    cible?.scrollIntoView({ block: "nearest" });
+  });
+  voirEntree.hidden = true;
   const annuler = bouton("Annuler la correction", reinitialiser);
   annuler.hidden = true;
-  formulaire.append(titre, champ("Type", type), champ("Texte", texte), enregistrer, annuler);
-  section.append(champ("Rechercher dans la mémoire", recherche), entrees, anomalies,
-    element("h3", "Propositions"), propositions, formulaire, etat, conflit);
+  actionsFormulaire.append(enregistrer, voirEntree, annuler);
+  formulaire.append(titre, apercu, champ("Type", type), champ("Texte", texte), actionsFormulaire);
+
+  section.append(
+    blocPropositions,
+    formulaire,
+    etat,
+    conflit,
+    champ("Rechercher dans la mémoire", recherche),
+    entrees,
+    anomalies,
+  );
   racine.replaceChildren(section);
 
   let donnees;
@@ -82,10 +155,15 @@ export function monter(racine, actions) {
 
   function reinitialiser() {
     correction = undefined;
+    formulaire.classList.remove("memoire-edition");
     formulaire.reset();
     titre.textContent = "Ajouter une entrée";
+    apercu.hidden = true;
+    apercu.textContent = "";
     enregistrer.textContent = "Ajouter";
+    voirEntree.hidden = true;
     annuler.hidden = true;
+    remplir();
   }
 
   function remplir() {
@@ -94,49 +172,80 @@ export function monter(racine, actions) {
     propositions.replaceChildren();
     enregistrer.disabled = enCours || !donnees;
     annuler.disabled = enCours;
+    voirEntree.disabled = enCours;
     texte.readOnly = enCours;
     type.disabled = enCours;
     if (!donnees) {
+      blocPropositions.hidden = true;
+      anomalies.hidden = true;
       entrees.append(element("li", "Mémoire non disponible."));
       return;
     }
     const { vue } = donnees;
+    blocPropositions.hidden = !donnees.propositions.length;
+    if (donnees.propositions.length) {
+      const n = donnees.propositions.length;
+      titrePropositions.textContent = n > 1
+        ? `${n} propositions d’agents à décider`
+        : "1 proposition d’agent à décider";
+    }
+    for (const e of donnees.propositions) {
+      const li = ligne(e);
+      const barre = element("div");
+      barre.className = "memoire-actions";
+      const accepter = bouton("Accepter", () => void agir(vue, () => actions.accepter(vue.version, e.id)));
+      accepter.className = "main-action";
+      const refuser = bouton("Refuser", () => void agir(vue, () => actions.refuser(e.id)));
+      refuser.className = "refuse";
+      accepter.disabled = refuser.disabled = enCours;
+      barre.append(accepter, refuser);
+      li.append(barre);
+      propositions.append(li);
+    }
+
     for (const e of vue.entrees) {
       if (!correspond(e, recherche.value)) continue;
       const li = ligne(e);
-      const corriger = bouton("Corriger", () => {
-        titre.textContent = `Corriger l’entrée ${e.id}`;
+      const enEdition = correction?.id === e.id;
+      if (enEdition) {
+        li.classList.add("memoire-en-edition");
+        li.setAttribute("aria-current", "true");
+      }
+      const barre = element("div");
+      barre.className = "memoire-actions";
+      const corriger = bouton(enEdition ? "En cours de correction" : "Corriger", () => {
+        titre.textContent = `Corriger : ${e.type} · ${e.source}`;
+        apercu.textContent = `Entrée du ${formaterDate(e.date)} : « ${e.texte} »`;
+        apercu.hidden = false;
         type.value = e.type;
         texte.value = e.texte;
         correction = { id: e.id, vue, texteInitial: e.texte, valeurInitiale: texte.value };
+        formulaire.classList.add("memoire-edition");
         enregistrer.textContent = "Enregistrer";
+        voirEntree.hidden = false;
         annuler.hidden = false;
+        remplir();
+        formulaire.scrollIntoView({ block: "nearest" });
         texte.focus();
       });
       const supprimer = bouton("Supprimer", () => {
-        if (window.confirm(`Supprimer l’entrée ${e.id} de la mémoire ?`)) {
+        if (window.confirm(`Supprimer cette entrée (${e.type} · ${e.source}) de la mémoire ?`)) {
           void agir(vue, () => actions.supprimer(vue.version, e.id), () => {
             if (correction?.id === e.id) reinitialiser();
           });
         }
       });
-      corriger.disabled = supprimer.disabled = enCours;
-      li.append(corriger, supprimer);
+      corriger.disabled = enCours || enEdition;
+      supprimer.disabled = enCours;
+      barre.append(corriger, supprimer);
+      li.append(barre);
       entrees.append(li);
     }
     if (!entrees.childElementCount) {
       entrees.append(element("li", vue.entrees.length ? "Aucune entrée trouvée." : "Mémoire vide."));
     }
-    for (const a of vue.anomalies) anomalies.append(element("li", `Ligne ${a.ligne} mal formée · ${a.texte}`));
-    for (const e of donnees.propositions) {
-      const li = ligne(e);
-      const accepter = bouton("Accepter", () => void agir(vue, () => actions.accepter(vue.version, e.id)));
-      const refuser = bouton("Refuser", () => void agir(vue, () => actions.refuser(e.id)));
-      accepter.disabled = refuser.disabled = enCours;
-      li.append(accepter, refuser);
-      propositions.append(li);
-    }
-    if (!propositions.childElementCount) propositions.append(element("li", "Aucune proposition."));
+    anomalies.hidden = !vue.anomalies.length;
+    for (const a of vue.anomalies) anomalies.append(ligneAnomalie(a));
   }
 
   async function agir(avant, action, apres) {

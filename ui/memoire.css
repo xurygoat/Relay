@@ -1,5 +1,6 @@
 .memoire {
   overflow-wrap: anywhere;
+  max-width: 72ch;
 }
 
 .memoire label {
@@ -16,23 +17,168 @@
 .memoire ul {
   list-style: none;
   padding: 0;
+  margin: .75rem 0 0;
+  display: grid;
+  gap: .65rem;
 }
 
 .memoire li {
-  border-block-end: 1px solid currentColor;
-  padding-block: .5rem;
+  background: var(--up);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: .7rem .85rem;
 }
 
 .memoire li p {
   white-space: pre-wrap;
-  margin-block: .35rem;
+  margin-block: .45rem;
 }
 
-.memoire button + button {
-  margin-inline-start: .5rem;
+.memoire-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .35rem .65rem;
+  font-size: 13px;
+  color: var(--soft);
 }
 
-.memoire-conflit {
-  border: 1px solid currentColor;
-  padding-inline: .75rem;
+.memoire-source {
+  color: var(--text);
+  font-weight: 500;
+}
+
+.memoire-date {
+  margin-inline-start: auto;
+}
+
+.memoire-type {
+  display: inline-block;
+  padding: .1rem .5rem;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.memoire .memoire-type-decision {
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  color: var(--accent-text);
+  border: 1px solid var(--accent);
+}
+
+.memoire-type-fait {
+  background: var(--bar);
+  color: var(--soft);
+  border: 1px solid var(--line);
+}
+
+.memoire li.memoire-decision {
+  border-inline-start: 3px solid var(--accent);
+}
+
+.memoire li.memoire-fait {
+  border-inline-start: 3px solid var(--line);
+}
+
+.memoire .memoire-propositions {
+  background: var(--bar);
+  border: 1px solid var(--warn);
+  border-radius: 8px;
+  padding: .85rem;
+  margin-block: .75rem 1rem;
+}
+
+.memoire-propositions h3 {
+  margin-top: 0;
+  color: var(--warn);
+}
+
+.memoire-aide {
+  margin: 0 0 .5rem;
+  font-size: 13px;
+  color: var(--soft);
+}
+
+.memoire-formulaire {
+  background: var(--up);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: .85rem;
+  margin-block: .75rem;
+}
+
+.memoire-formulaire h3 {
+  margin-top: 0;
+}
+
+.memoire-formulaire.memoire-edition {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+
+.memoire-apercu {
+  margin: .35rem 0 0;
+  padding: .4rem .6rem;
+  background: var(--bar);
+  border-inline-start: 3px solid var(--accent);
+  border-radius: 4px;
+  font-size: 13px;
+  color: var(--soft);
+  white-space: pre-wrap;
+}
+
+.memoire li.memoire-en-edition {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 8%, var(--up));
+}
+
+.memoire-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .5rem;
+  margin-top: .5rem;
+}
+
+.memoire .memoire-anomalie {
+  border-color: var(--warn);
+  border-inline-start: 3px solid var(--warn);
+  display: grid;
+  gap: .25rem;
+}
+
+.memoire-anomalie strong {
+  color: var(--warn);
+  font-size: 14px;
+}
+
+.memoire-anomalie small {
+  color: var(--soft);
+  font-size: 13px;
+}
+
+.memoire-anomalie code {
+  display: block;
+  padding: .35rem .5rem;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  overflow-x: auto;
+}
+
+.memoire-etat:empty {
+  display: none;
+}
+
+.memoire-etat {
+  margin: .5rem 0;
+  font-size: 13px;
+  color: var(--soft);
+}
+
+.memoire .memoire-conflit {
+  border: 1px solid var(--bad);
+  border-radius: 8px;
+  padding: .85rem;
+  margin-block: .75rem;
 }

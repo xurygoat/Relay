@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { createHash } from "node:crypto";
 import { ATLAS, Engine, REASSIGNABLE, USER } from "./engine.ts";
-import { Refused, type AgentRef, type EventRecord, type Mode } from "./types.ts";
+import { Refused, type AgentRef, type Contract, type EventRecord, type Mode } from "./types.ts";
 import { openJobs, type Jobs } from "./job.ts";
 import type { Adapter, ToolInfo } from "./adapter.ts";
 import { STATES, TEXTS } from "./texts.ts";
@@ -10,21 +10,30 @@ import { checkSize } from "./workspace.ts";
 import { overlap, type TaskChange } from "./plan.ts";
 import { findFiles, listDir, readFile, searchText } from "./files.ts";
 import { causes, exportText, history, taskStory, type Filtres } from "./history.ts";
+import { findChecks } from "./find-checks.ts";
+import { parseCommand } from "./checks.ts";
+import { compareScans, scanProject, type Scan } from "./project-changes.ts";
 import { ComputerSampler } from "./measures.ts";
+import { readDisplay, saveDisplay } from "./display.ts";
 import { ecrirePreferences, lirePreferences, preferencesPourProjet } from "./preferences.ts";
 import { assign, createRole, duplicateRole, missionText, readTeam, removeRole, saveTeam, updateRole, type Team } from "./team.ts";
+import { type Colleagues } from "./exchange.ts";
 import { Terminals } from "./terminal.ts";
 import type { SaisieMemoire } from "./memory.ts";
-import { confirm, confirmation, parseIntent, toCall, type CommandView, type Confirmation } from "./commands.ts";
+import { confirm, confirmation, parseIntent, simplePhrase, toCall, type CommandView, type Confirmation } from "./commands.ts";
+import { CodexAdapter, PROBE_ADDRESS, isAddress } from "./codex.ts";
 import { attach, parseMessage } from "./mentions.ts";
 import { archiveProject, createProject, projectStatus, relocateProject, renameProject, restoreProject, type ProjectEntry } from "./projects.ts";
 import { randomUUID } from "node:crypto";
+import { redact } from "./redact.ts";
 
-interface Config { projects: ProjectEntry[]; tool: string; model: string }
+interface Config { projects: ProjectEntry[]; tool: string; model: string; address?: string }
 
 export const MODELS = ["haiku", "sonnet", "opus"];
 const LABELS: Record<string, string> = { claude: "Claude Code", codex: "Codex", simulation: "Simulation" };
 const FEED = 400;
+/** États où une copie a des points de retour utilisables. */
+const POINT_STATES = ["to_verify", "awaiting_approval", "blocked", "paused", "interrupted", "failed", "ready"];
 
 /** Relie la page aux moteurs : un moteur par projet, ouvert à la première visite. */
 export class App {
@@ -43,6 +52,7 @@ export class App {
     this.config = { projects: [], tool: Object.hasOwn(adapters, "claude") ? "claude" : "simulation", model: "sonnet" };
     if (fs.existsSync(this.file())) this.config = { ...this.config, ...JSON.parse(fs.readFileSync(this.file(), "utf8")) };
     if (!Object.hasOwn(adapters, this.config.tool)) this.config.tool = "simulation";
+    this.useAddress();
     // La page vient lire la suite elle-même : la sortie reste dans l'ordre et ne remplit pas la mémoire.
     this.terminals.onData = (terminal) => { const t = this.terminal(terminal); if (t) this.notify({ t: "terminal", project: t, id: terminal }); };
     this.terminals.onExit = (i) => this.notify({ t: "terminal", project: i.project, id: i.id, etat: i.state === "finished" ? "fini" : "erreur" });
@@ -52,12 +62,24 @@ export class App {
 
   private clock: NodeJS.Timeout;
   private terminals = new Terminals();
+  /** Fichiers du projet à l'ouverture de chaque terminal. */
+  private scans = new Map<string, Scan>();
   private sampler?: ComputerSampler;
   private terminal(id: string) { return this.config.projects.find((p) => this.terminals.list(p.id).some((t) => t.id === id))?.id; }
-  private closeTerminals(project: string) { for (const t of this.terminals.list(project)) this.terminals.close(t.id); }
+  private closeTerminals(project: string) { for (const t of this.terminals.list(project)) { this.terminals.close(t.id); this.scans.delete(t.id); } }
 
   /** Outils installés mais pas connectés. Rempli par main.ts. */
   disconnected = new Set<string>();
+  /** Premier programme de Relay : Relay.exe s'il a lancé ce moteur. Pour que Mesures compte aussi la fenêtre. */
+  relayRoot = process.pid;
+  /** Programmes au travail, tous projets compris : Atlas, les agents et les tests d'un projet. */
+  async activeAgents() {
+    const open = await Promise.all([...this.engines.values()].map((x) => x.catch(() => null)));
+    return open.reduce((n, x) => n + (x?.agentRoots().length ?? 0) + (x?.checksRunning ?? 0), 0);
+  }
+  private async agentRoots() {
+    return (await Promise.all([...this.engines.values()].map((x) => x.catch(() => null)))).flatMap((x) => x?.agentRoots() ?? []);
+  }
 
   settings() { return { tool: this.config.tool, model: this.config.model, tools: Object.keys(this.adapters), models: MODELS }; }
 
@@ -153,6 +175,8 @@ export class App {
         ...(movedFrom ? { movedFrom } : {}),
         onIntent: (raw) => void this.propose(id, raw),
         assign: (name, c) => { const team = this.team(id), r = team.roles.find((x) => x.name === name && x.kind === "work"); return r ? assign(team, c, r.id) : c; },
+        colleagues: (c, agent) => this.colleagues(id, c, agent),
+        arbiter: (agent) => this.arbiter(agent),
         mission: (name) => { const r = this.team(id).roles.find((x) => x.name === name); return r && missionText(r); },
         onEvent: (ev) => { this.notify({ t: "change", project: id }); this.after(id, ev); },
         onChecks: () => void this.tick(id),
@@ -196,39 +220,90 @@ export class App {
   // --- Actions proposées par Atlas ------------------------------------------
 
   /** Au plus une carte par projet, gardée en mémoire seulement : elle disparaît avec Relay. */
-  private cards = new Map<string, { id: string; card: Confirmation }>();
+  private cards = new Map<string, { id: string; by: string; card: Confirmation; key: string }>();
   private revisions = new Map<string, { key: string; n: number }>();
 
   /** Ce qu'une action peut viser. Le numéro change dès que l'une de ces données change. */
   private commandView(id: string, e: Engine): CommandView {
-    const s = e.state;
+    const s = e.state, look = lirePreferences(this.root);
     const data = {
       project: id, mode: s.mode,
-      tasks: Object.values(s.tasks).filter((t) => t.state !== "cancelled").map((t) => ({ id: t.id, version: t.contracts.length, state: t.state, outside: t.activeRun ? [] : e.outsideWishes(t.id) })),
+      tasks: Object.values(s.tasks).filter((t) => t.state !== "cancelled").map((t) => ({ id: t.id, version: t.contracts.length, state: t.state, outside: t.activeRun ? [] : e.outsideWishes(t.id), checking: e.isChecking(t.id), checks: e.isChecking(t.id) ? [] : e.pendingChecks(t).map((x) => x.proof.label) })),
       plans: s.plans.filter((p) => !p.decided).map((p) => ({ id: p.id, taskIds: p.taskIds })),
       pending: e.pending().map((a) => ({ id: a.id, task: a.taskId, kind: a.request.kind, target: this.short(e, a.taskId, a.request.target) })),
-      team: this.tools(),
+      team: this.tools(), cap: { launches: s.cap.launches, minutes: s.cap.workMs / 60_000 },
+      roles: this.team(id).roles, settings: this.settings(), memory: this.memoryFor(e),
+      preferences: { general: look.general, project: look.projets[id] ?? {} },
     };
-    const key = JSON.stringify([data, s.paused, s.cap]), old = this.revisions.get(id);
+    const key = JSON.stringify([data, s.paused, this.config.projects.find((p) => p.id === id)?.name]), old = this.revisions.get(id);
     const now = old?.key === key ? old : { key, n: (old?.n ?? 0) + 1 };
     this.revisions.set(id, now);
-    return { ...data, revision: now.n };
+    return { ...data, revision: now.n, points: (task) => this.hasPoints(e, task) ? e.points(task).points : [], commitPreview: (task) => e.commitPreview(task) };
+  }
+
+  private hasPoints(e: Engine, task: string) {
+    const t = e.state.tasks[task];
+    return !!t && e.hasPoints(task) && POINT_STATES.includes(t.state) && !t.activeRun && !t.applied;
+  }
+
+  private memoryFor(e: Engine): CommandView["memory"] {
+    try { const { vue, propositions } = e.memoryView(); return { version: vue.version, entries: vue.entrees, proposals: propositions }; } catch { return null; }
+  }
+
+  /** Noms et identifiants dont Atlas a besoin pour proposer une action. Des données, courtes, jamais des droits. */
+  private targets(id: string, e: Engine): string {
+    const v = this.commandView(id, e);
+    const short = (m: { id: string; texte: string }) => ({ id: m.id, texte: m.texte.slice(0, 60) });
+    const points = v.tasks.filter((t) => this.hasPoints(e, t.id)).slice(-5)
+      .map((t) => ({ tâche: t.id, points: v.points(t.id).slice(-5).map((p) => ({ point: p.id.slice(0, 8), message: p.message.slice(0, 60) })) }));
+    const now = new Date(), tests = projectTests(e.state.projectDir);
+    return JSON.stringify({
+      aujourdhui: `${now.toLocaleDateString("fr-FR", { weekday: "long" })} ${now.toLocaleDateString("sv-SE")}`,
+      ...(v.plans.length ? { plans: v.plans } : {}), ...(v.pending.length ? { demandes: v.pending } : {}),
+      roles: v.roles.slice(0, 20).map((r) => r.name),
+      ...(v.memory?.entries.length ? { memoire: v.memory.entries.slice(-20).map(short) } : {}),
+      ...(v.memory?.proposals.length ? { souvenirsProposes: v.memory.proposals.slice(-10).map(short) } : {}),
+      ...(points.length ? { points } : {}),
+      ...(tests.length ? { testsDuProjet: tests } : {}),
+    });
   }
 
   private async propose(id: string, raw: unknown) {
-    try {
-      const view = this.commandView(id, await this.engine(id));
-      this.cards.set(id, { id: randomUUID(), card: confirmation(parseIntent(raw, view), view) });
-      this.notify({ t: "change", project: id });
-    } catch (x: any) { this.notify({ t: "error", project: id, text: `L'action proposée par Atlas n'est pas possible : ${x.message}` }); }
+    try { this.showCard(id, await this.engine(id), raw, ATLAS.name); } catch (x: any) { this.notify({ t: "error", project: id, text: `L'action proposée par Atlas n'est pas possible : ${redact(x.message)}` }); }
+  }
+
+  private showCard(id: string, e: Engine, raw: unknown, by: string) {
+    const view = this.commandView(id, e), card = confirmation(parseIntent(redact(raw), view), view);
+    this.cards.set(id, { id: randomUUID(), by, card, key: this.cardKey(e, card, view) });
+    this.notify({ t: "change", project: id });
+  }
+
+  private cardKey(e: Engine, card: Confirmation, view: CommandView): string {
+    if (!card.tasks.length) return String(view.revision);
+    const plan = view.plans.find((p) => p.id === card.intent.args.plan);
+    const last = card.tasks.map(({ id }) => {
+      const planId = e.state.plans.find((p) => p.taskIds.includes(id))?.id;
+      return e.events.findLast(({ change, data, type }) =>
+        change?.taskId === id || data.taskId === id ||
+        ((type === "plan.proposed" || type === "plan.edited") && data.tasks.some((t: { taskId: string }) => t.taskId === id)) ||
+        (type === "plan.decided" && data.planId === planId))?.seq;
+    });
+    return JSON.stringify([last, plan, view.mode, e.state.paused, e.state.cap]);
+  }
+
+  private currentCard(id: string, e: Engine) {
+    const c = this.cards.get(id);
+    if (!c) return null;
+    const view = this.commandView(id, e);
+    // Le catalogue vérifie la carte émise. Pour une tâche, sa fraîcheur dépend du journal de cette tâche.
+    if (c.key === this.cardKey(e, c.card, view)) return { ...c, view: { ...view, revision: c.card.intent.revision } };
+    this.cards.delete(id);
+    return null;
   }
 
   private card(id: string, e: Engine) {
-    const c = this.cards.get(id);
-    if (!c) return null;
-    if (c.card.intent.revision === this.commandView(id, e).revision) return { id: c.id, text: c.card.text, name: c.card.intent.name, task: c.card.intent.args.task };
-    this.cards.delete(id);
-    return null;
+    const c = this.currentCard(id, e);
+    return c && { id: c.id, by: c.by, text: redact(c.card.text), name: c.card.intent.name, task: c.card.intent.args.task };
   }
 
   // --- Équipe ---------------------------------------------------------------
@@ -239,6 +314,35 @@ export class App {
     const team = readTeam(this.dataDir(id), [...first, ...tools.filter((t) => t.tool !== this.config.tool)]);
     const { tool, model } = this.agent();
     return { ...team, roles: team.roles.map((r) => { if (r.id !== "atlas") return r; const { model: _old, ...rest } = r; return { ...rest, tool, ...(model ? { model } : {}) }; }) };
+  }
+
+  /** Une simulation ne parle qu'à des agents simulés, et un vrai agent qu'à de vrais agents : aucun quota ne part par surprise. */
+  private toolsFor(agent: AgentRef): ToolInfo[] {
+    return agent.tool === "simulation" ? [{ tool: "simulation", label: LABELS.simulation! }] : this.tools().filter((t) => t.tool !== "simulation");
+  }
+
+  /** Sans arbitre du même genre que l'agent, X tranche. */
+  private arbiter(agent: AgentRef): AgentRef | undefined {
+    if (agent.tool === "simulation") return { name: ATLAS.name, tool: "simulation" };
+    return this.config.tool === "simulation" ? undefined : this.agent();
+  }
+
+  /** Collègues d'un agent : les autres rôles dont l'outil est prêt. Atlas ne fait que trancher. */
+  private colleagues(id: string, c: Contract, agent: AgentRef): Colleagues {
+    const saved = this.team(id), tools = this.toolsFor(agent), simulated = agent.tool === "simulation";
+    const team: Team = { tools, roles: simulated ? saved.roles.map(({ model: _model, ...r }) => ({ ...r, tool: "simulation" })) : saved.roles };
+    const ready = team.roles.filter((r) => r.kind !== "plan" && team.tools.some((t) => t.tool === r.tool));
+    const helpers = ready.filter((r) => r.name !== agent.name).map((r) => {
+      // Un rôle déjà nommé dans le contrat garde l'outil que X y a accepté.
+      const named = [c.agent, c.reviewer].find((a) => a?.name === r.name);
+      return { name: r.name, mission: r.mission, agent: named ?? { name: r.name, tool: r.tool!, ...(r.model ? { model: r.model } : {}) } };
+    }).filter((h) => (h.agent.tool === "simulation") === simulated);
+    const successors = ready.filter((r) => r.kind === "work" && r.name !== c.agent.name).flatMap((r) => {
+      try { return [{ name: r.name, contract: assign(team, c, r.id) }]; } catch { return []; }
+    });
+    // Le même rôle peut aussi continuer avec un autre outil.
+    for (const t of team.tools) if (t.tool !== c.agent.tool) successors.push({ name: `${c.agent.name} avec ${t.label}`, contract: { ...c, agent: { name: c.agent.name, tool: t.tool, ...(t.model ? { model: t.model } : {}) } } });
+    return { helpers, successors };
   }
 
   private saveTeam(id: string, team: Team) { saveTeam(this.dataDir(id), team); this.notify({ t: "change", project: id }); }
@@ -254,22 +358,38 @@ export class App {
 
   // --- Réglages d'apparence -------------------------------------------------
 
-  readPreferences(id?: string) { return { preferences: lirePreferences(this.root), ...(this.known(id) ? { projet: id } : {}) }; }
+  /** Adresse contactée par l'essai d'isolation. */
+  private useAddress() { for (const a of Object.values(this.adapters)) if (a instanceof CodexAdapter) a.internet = this.config.address ?? PROBE_ADDRESS; }
+
+  readPreferences(id?: string) { return { adresse: this.config.address ?? PROBE_ADDRESS, preferences: lirePreferences(this.root), ...(this.known(id) ? { projet: id } : {}) }; }
   savePreferences(value: unknown, id?: string) {
     if (id !== undefined && !this.known(id)) throw new Refused("unknown_task", "Projet inconnu");
+    const address = (value as { adresse?: unknown } | null)?.adresse;
+    if (id === undefined && address !== undefined) {
+      if (typeof address !== "string" || !isAddress(address)) throw new Refused("incomplete", `L'adresse d'essai doit avoir la forme ${PROBE_ADDRESS}`);
+      this.config.address = address;
+      this.save();
+      this.useAddress();
+    }
     ecrirePreferences(this.root, value, id);
     this.notify({ t: "change" });
+  }
+  /** Retient l'onglet et la tâche ouverts. La page les connaît déjà : rien à annoncer. */
+  saveDisplay(id: string, value: unknown) {
+    if (!this.known(id)) throw new Refused("unknown_task", "Projet inconnu");
+    saveDisplay(this.root, id, value);
   }
   private known(id?: string) { return this.config.projects.some((p) => p.id === id); }
 
   /** En mode automatique, lance la suite. En mode manuel, runReady ne fait rien. */
   private after(id: string, e: EventRecord) {
+    if (e.type === "run.starting") setImmediate(() => void this.engines.get(id)?.then((x) => x.noticeCap()).catch(() => {}));
     if (["run.ended", "result.approved", "result.rejected", "settings.mode", "settings.pause", "settings.cap", "contract.accepted", "workspace.reset", "task.changed"].includes(e.type)) setImmediate(() => void this.tick(id));
   }
   private async tick(id: string) {
     if (this.ticking.has(id)) return;
     this.ticking.add(id);
-    try { const e = await this.engines.get(id); await e?.runReady(); e?.reportPlans(); e?.signalDue(); } catch (e: any) { this.notify({ t: "error", project: id, text: e.message }); }
+    try { const e = await this.engines.get(id); await e?.runReady(); e?.reportPlans(); e?.signalDue(); e?.noticeCap(); } catch (e: any) { this.notify({ t: "error", project: id, text: e.message }); }
     finally { this.ticking.delete(id); }
   }
 
@@ -277,6 +397,15 @@ export class App {
 
   async act(id: string, name: string, a: any, signal?: AbortSignal): Promise<unknown> {
     const e = await this.engine(id);
+    // Deux projets peuvent avoir chacun une tâche T1 : l'accord vaut seulement pour les changements que X a lus.
+    const vu = name === "approve" && this.seen(id, e, String(a.task ?? ""));
+    if (vu && a.vu !== vu) throw new Refused("stale", "Ces changements ne sont plus ceux que tu as lus. Ouvre-les à nouveau.");
+    return this.run(id, e, name, a, signal);
+  }
+
+  private seen(id: string, e: Engine, task: string) { return e.state.tasks[task]?.state === "awaiting_approval" ? `${id}:${task}:${e.seen(task)}` : undefined; }
+
+  private async run(id: string, e: Engine, name: string, a: any, signal?: AbortSignal): Promise<unknown> {
     const dir = e.state.projectDir;
     const task = String(a.task ?? "");
     switch (name) {
@@ -284,19 +413,27 @@ export class App {
         const text = String(a.text ?? "");
         const { recipient } = parseMessage(text, this.team(id).roles.map((r) => r.name));
         const files = attach(dir, Array.isArray(a.files) ? a.files.map(String) : []).map((f) => ({ path: f.path, sha256: f.sha256 }));
-        const { plans, pending } = this.commandView(id, e);
-        const targets = plans.length || pending.length ? JSON.stringify({ plans, demandes: pending }) : undefined;
         this.cards.delete(id);
-        await e.askAtlas(USER, text, this.agent(), this.tools(), { files, ...(recipient !== "Atlas" ? { to: recipient } : {}), ...(targets ? { targets } : {}) });
+        try {
+          await e.askAtlas(USER, text, this.agent(), this.tools(), { files, ...(recipient !== "Atlas" ? { to: recipient } : {}), targets: this.targets(id, e) });
+        } catch (x) {
+          // Atlas ne peut pas répondre : quelques phrases simples restent possibles, avec la même carte à confirmer.
+          const said = x instanceof Refused && ["engine_paused", "atlas_busy", "cap"].includes(x.code) && !files.length ? simplePhrase(text) : null;
+          if (!said) throw x;
+          this.showCard(id, e, said, "Relay");
+        }
         return;
       }
-      // Le clic de X sur la carte. La page n'envoie que le numéro : l'action vient de ce que X a lu.
+      // Le clic ne donne que le numéro. Relire la carte et exécuter son action, sans attendre entre les deux.
       case "confirmCard": {
-        const c = this.cards.get(id);
+        const c = this.currentCard(id, e);
         if (!c || c.id !== a.card) throw new Refused("expired", "Cette proposition est périmée. Demande-la à nouveau.");
         this.cards.delete(id);
-        const [, action, args] = toCall(confirm(c.card, this.commandView(id, e)));
-        return this.act(id, action, args);
+        const [, action, args] = toCall(confirm(c.card, c.view));
+        const done: any = await this.run(id, e, action, args, signal);
+        // La mémoire répond sans erreur quand son fichier a changé entre-temps.
+        if (done?.ok === false) throw new Refused("conflict", "La mémoire vient de changer. Demande-le à nouveau.");
+        return done;
       }
       case "refuseCard": this.cards.delete(id); this.notify({ t: "change", project: id }); return;
       case "stopAtlas": e.stopAtlas(USER); return;
@@ -330,6 +467,8 @@ export class App {
         return;
       }
       case "undo": e.undo(USER, task); return;
+      case "commitPreview": return e.commitPreview(task);
+      case "commit": return e.commit(USER, task, String(a.message ?? ""), String(a.version ?? ""));
       case "mode": if (a.mode !== "auto" && a.mode !== "manual") throw new Refused("incomplete", TEXTS.incomplete); e.setMode(USER, a.mode as Mode); return;
       case "pause": {
         e.setPaused(USER, a.paused === true);
@@ -340,8 +479,23 @@ export class App {
         }
         return;
       }
+      case "tell":
+        if (this.config.projects.find((p) => p.id === id)?.archived) throw new Refused("bad_state", "Ce projet est archivé. Rouvre-le pour écrire à ses agents");
+        e.tellAgent(USER, task, String(a.text ?? ""), { name: String(a.to), version: Number(a.version) }); return;
+      case "exchangeAllow": e.allowExchange(USER, String(a.exchange)); return;
+      case "exchangeStop": e.stopExchange(USER, String(a.exchange)); return;
+      case "exchangeAnswer": e.answerExchange(USER, String(a.exchange), { text: String(a.text ?? ""), ...(a.winner === "opener" || a.winner === "colleague" ? { winner: a.winner } : {}) }); return;
+      case "exchangeCap": e.setExchangeCap(USER, Number(a.perTask)); return;
+      case "handoverAccept": case "handoverRefuse":
+        if (name === "handoverAccept") e.acceptHandover(USER, task, String(a.handover)); else e.refuseHandover(USER, task, String(a.handover));
+        if (!e.state.paused) await e.launch(USER, task);
+        return;
       case "cap": e.setCap(USER, { launches: Number(a.launches), workMs: Number(a.minutes) * 60_000 }); return;
-      case "diff": return { files: e.diff(task), proofs: e.proofs(task), conflicts: e.state.tasks[task]?.state === "awaiting_approval" ? e.conflicts(task) : [] };
+      case "diff": return { vu: this.seen(id, e, task), files: e.diff(task), proofs: e.proofs(task), conflicts: e.state.tasks[task]?.state === "awaiting_approval" ? e.conflicts(task) : [] };
+      case "openTab": return { onglet: String(a.tab) };
+      case "setTool": this.setTool(String(a.tool), String(a.model)); return;
+      case "savePreferences": this.savePreferences(a.valeur, a.ici === true ? id : undefined); return;
+      case "renameProject": this.renameProject(id, String(a.name)); return;
       case "points": return e.points(task);
       case "savePoint": e.savePoint(USER, task, String(a.message ?? "")); return;
       case "restorePoint": e.restorePoint(USER, task, String(a.point)); return;
@@ -353,7 +507,12 @@ export class App {
       case "memoryAccept": return e.acceptMemory(USER, String(a.version), String(a.id));
       case "memoryRefuse": return e.refuseMemory(USER, String(a.id));
 
-      case "timeline": return { plans: e.timeline().plans };
+      case "timeline": {
+        const { plans } = e.timeline(), today = new Date().toLocaleDateString("sv-SE");
+        return { plans, signaux: plans.flatMap((p) => p.stages.flatMap((s) => s.tasks))
+          .filter((t) => t.due && t.due < today && t.state !== "validated" && t.state !== "cancelled").map((t) => ({ taskId: t.id, date: t.due })) };
+      }
+      case "findChecks": return { tests: projectTests(dir) };
       case "setDue": e.setDue(USER, task, a.date ?? null); return;
 
       case "history": {
@@ -364,10 +523,10 @@ export class App {
       }
 
       case "measures": {
-        const root = { pid: process.pid, createdFrom: 0, createdThrough: Date.now() };
+        const root = { pid: this.relayRoot, createdFrom: 0, createdThrough: Date.now() };
         // Sous Windows seulement : ailleurs, la mémoire du PC est « non disponible ».
         if (process.platform === "win32") this.sampler ??= new ComputerSampler();
-        const agents = (await Promise.all([...this.engines.values()].map((x) => x.catch(() => null)))).flatMap((x) => x?.agentRoots() ?? []);
+        const agents = await this.agentRoots();
         return e.measures(await this.sampler?.sample({ relay: [root], agents, other: [] }) ?? null);
       }
 
@@ -382,17 +541,29 @@ export class App {
       case "teamRemove": this.saveTeam(id, removeRole(this.team(id), String(a.id))); return;
       case "teamDuplicate": this.saveTeam(id, duplicateRole(this.team(id), String(a.id))); return;
       case "teamAssign": {
-        const contract = e.state.tasks[task]?.contracts.at(-1);
-        if (!contract) throw new Refused("unknown_task", TEXTS.unknown_task);
-        e.reassign(USER, task, assign(this.team(id), contract, String(a.id)));
+        const t = e.state.tasks[task];
+        if (!t) throw new Refused("unknown_task", TEXTS.unknown_task);
+        const version = t.acceptedVersion || (t.state === "draft" ? t.contracts.length : 0);
+        if (!version) throw new Refused("bad_state", TEXTS.bad_state);
+        e.reassign(USER, task, assign(this.team(id), t.contracts[version - 1]!, String(a.id)));
         return;
       }
 
       // Terminal de X : aucun agent n'y a accès, et sa sortie n'est pas gardée dans le journal.
       case "terminalList": return { terminaux: this.terminals.list(id).map(sheet) };
       case "terminalOpen": {
+        // Relevé fait avant l'ouverture : aucune commande de X n'y échappe. S'il échoue, le terminal s'ouvre quand même.
+        const before = await scanProject(dir).catch(() => null);
         const t = this.terminals.open({ project: id, cwd: dir, cols: Number(a.cols), rows: Number(a.rows), origin: "user" });
+        if (before) this.scans.set(t, before);
         return sheet(this.terminals.list(id).find((x) => x.id === t)!);
+      }
+      // Fichiers changés depuis l'ouverture du terminal, par X ou par Relay. Leur contenu n'est jamais lu.
+      case "terminalChanges": {
+        const t = String(a.id), before = this.scans.get(t);
+        if (this.terminal(t) !== id) throw new Refused("unknown_action", "Terminal inconnu");
+        if (!before) throw new Refused("incomplete", "Relay n'a pas pu relever les fichiers à l'ouverture de ce terminal");
+        return compareScans(before, await scanProject(dir));
       }
       case "terminalRead": case "terminalSend": case "terminalResize": case "terminalClose": {
         const t = String(a.id);
@@ -401,7 +572,7 @@ export class App {
         if (name === "terminalRead") return this.terminals.read(t, Number(a.depuis ?? 0));
         if (name === "terminalSend") this.terminals.write(t, String(a.texte ?? ""));
         if (name === "terminalResize") this.terminals.resize(t, Number(a.cols), Number(a.rows));
-        if (name === "terminalClose") this.terminals.close(t);
+        if (name === "terminalClose") { this.terminals.close(t); this.scans.delete(t); }
         return;
       }
       default: throw new Refused("unknown_action", "Action inconnue");
@@ -412,36 +583,42 @@ export class App {
 
   async view(id?: string) {
     const projects = this.config.projects.map((p) => ({ id: p.id, dir: p.dir, name: p.name, archived: p.archived === true, missing: projectStatus(p) === "missing" }));
-    const base = { projects, settings: this.settings(), team: this.tools(), preferences: preferencesPourProjet(lirePreferences(this.root), this.known(id) ? id : undefined) };
+    const display = readDisplay(this.root);
+    const base = { display: { last: display.last, ...(id && Object.hasOwn(display.projects, id) ? display.projects[id] : {}) }, projects, settings: this.settings(), team: this.tools(), preferences: preferencesPourProjet(lirePreferences(this.root), this.known(id) ? id : undefined) };
     if (!id || !projects.some((p) => p.id === id && !p.archived)) return base;
     const e = await this.engine(id);
     const s = e.state;
     const plans = new Map(s.plans.map((p) => [p.id, p]));
     const planned = new Set(s.plans.filter((p) => p.decided === "accepted").flatMap((p) => p.taskIds));
+    const exchanges = new Map(s.exchanges.filter((x) => x.next !== "closed").map((x) => [x.taskId, x]));
     const tasks = Object.values(s.tasks).map((t) => {
       const c = t.contracts.at(-1)!;
-      const run = Object.values(s.runs).filter((r) => r.taskId === t.id).at(-1);
+      const run = Object.values(s.runs).filter((r) => r.taskId === t.id && r.role !== "reply").at(-1);
       return {
-        id: t.id, state: t.state, label: STATES[t.state], reason: t.reason, objective: c.objective, scope: c.scope,
+        id: t.id, state: t.state, label: STATES[t.state], reason: t.reason, objective: c.objective, scope: c.scope, rights: c.rights,
         criteria: c.criteria, risky: c.verification === "risky", toReview: t.state === "to_verify" && e.needsReview(t), dependencies: c.dependencies,
         sameFiles: c.dependencies.filter((d) => s.tasks[d] && overlap(s.tasks[d]!.contracts.at(-1)!.scope, c.scope)),
         waitsFor: c.dependencies.filter((d) => s.tasks[d]?.state !== "validated"),
         agent: c.agent, reviewer: c.reviewer, accepted: planned.has(t.id) || t.acceptedVersion > 0,
         active: t.activeRun ? { role: s.runs[t.activeRun]!.role, name: s.runs[t.activeRun]!.agent.name, since: s.runs[t.activeRun]!.startedAt } : null,
         tests: c.proofs.flatMap((p) => p.kind === "command" ? [p.label] : []),
+        isolated: c.protection === "isolated", protection: run && { ok: run.protectionVerified, detail: run.protectionDetail ?? "" },
         checking: e.isChecking(t.id), checks: e.pendingChecks(t).map((x) => x.proof.label),
         review: t.evidence.filter((x) => x.kind === "review").at(-1),
+        tell: e.tellable(t.id), exchange: exchanges.get(t.id) ?? null, talks: s.exchangeCap - e.talksLeft(t.id), handover: t.state === "paused" && t.handover?.status === "proposed" ? t.handover : null,
         uncertain: e.uncertainActions(t.id).map((a) => ({ id: a.id, kind: a.request.kind, target: a.request.target })),
         programMaybeAlive: t.state === "uncertain" && run?.ended?.outcome === "crash",
         outside: ["ready", "failed", "paused", "awaiting_approval", "interrupted"].includes(t.state) ? e.outsideWishes(t.id) : [],
         canUndo: t.state === "validated" && t.applied?.done === true && t.applied.files.length > 0,
         written: t.applied?.done && !t.undone ? t.applied.files.length : 0,
-        points: e.hasPoints(t.id) && ["to_verify", "awaiting_approval", "blocked", "paused", "interrupted", "failed", "ready"].includes(t.state) && !t.activeRun && !t.applied,
+        points: this.hasPoints(e, t.id),
+        canCommit: t.state === "validated" && t.applied?.done === true && t.applied.files.length > 0 && !t.commit && inGit(s.projectDir),
+        commit: t.commit?.id.slice(0, 8),
         halfWritten: !!t.applied && !t.applied.done && t.state !== "validated",
       };
     });
     const pending = e.pending().map((a) => ({
-      id: a.id, task: a.taskId, who: s.runs[a.runId]!.agent.name, kind: a.request.kind, reason: a.reason, preview: a.request.preview ?? "",
+      id: a.id, task: a.taskId, who: s.runs[a.runId]!.agent.name, kind: a.request.kind, reason: a.reason, preview: redact(a.request.preview ?? ""),
       target: this.short(e, a.taskId, a.request.target), again: e.alreadyTried(a),
     }));
     return {
@@ -449,7 +626,7 @@ export class App {
       atlas: s.atlasRun ? { run: s.atlasRun, since: s.runs[s.atlasRun]!.startedAt } : null,
       runs: Object.values(s.runs).filter((r) => !r.ended).map((r) => ({ id: r.id, name: r.agent.name })),
       plans: [...plans.values()].filter((p) => !p.decided), equipe: { roles: this.team(id).roles, tools: this.tools(), tasks: Object.values(s.tasks).filter((t) => REASSIGNABLE.includes(t.state) && !t.activeRun).map((t) => ({ id: t.id, objective: t.contracts.at(-1)!.objective })) },
-      card: this.card(id, e), names: this.team(id).roles.map((r) => r.name), memories: s.memory.length, seq: e.events.length, usage: e.usage(), cap: s.cap, quotas: s.quotas,
+      card: this.card(id, e), names: this.team(id).roles.map((r) => r.name), memories: s.memory.length, seq: e.events.length, usage: e.usage(), cap: s.cap, exchangeCap: s.exchangeCap, quotas: s.quotas,
       feed: e.events.flatMap((ev) => this.feed(e, ev)).slice(-FEED),
     };
   }
@@ -471,7 +648,7 @@ export class App {
         return line("plan", d.summary, { plan: d.planId, decided: p?.decided, tasks: p?.taskIds ?? [] });
       }
       case "atlas.report": return line("agent", d.text);
-      case "run.starting": return d.role === "plan" ? [] : line("note", d.role === "review" ? `${d.agent.name} vérifie ${d.taskId}` : `${d.agent.name} commence ${d.taskId}`);
+      case "run.starting": return d.role === "plan" || d.role === "reply" ? [] : line("note", d.role === "review" ? `${d.agent.name} vérifie ${d.taskId}` : `${d.agent.name} commence ${d.taskId}`);
       case "action.requested": {
         const target = this.short(e, d.taskId, d.request.target);
         if (d.verdict === "deny") return line("alert", `${ev.actor.name} n'a pas pu modifier ${target}. ${d.reason}.`);
@@ -484,21 +661,51 @@ export class App {
         return d.ok === true ? line("done", `Test réussi${s} : ${d.label}`) : line("alert", `${d.ok === false ? `Test raté${s}` : "Pas de résultat"} : ${d.label ?? d.taskId}. ${d.detail}`);
       }
       case "run.ended":
+        if (e.state.runs[d.runId]?.role === "reply") return [];
         if (d.outcome === "crash") return line("alert", d.taskId ? `Relay s'était arrêté pendant ${d.taskId}. ${ev.change?.reason ?? "La vérification est à relancer"}.` : "Relay s'était arrêté pendant la réponse d'Atlas. Envoie ta demande à nouveau.");
         if (!d.taskId) return d.outcome === "stopped" ? line("note", "Réponse arrêtée") : d.outcome !== "done" || d.detail.startsWith("Plan inutilisable") ? line("alert", d.detail || "Atlas s'est arrêté sans répondre") : [];
         if (d.outcome === "failed" || d.outcome === "protocol" || d.outcome === "lost") return line("alert", `${d.taskId} : ${d.detail || ev.change?.reason || "l'agent s'est arrêté"}`);
         return ev.change ? line("note", `${d.taskId} : ${ev.change.reason}`) : [];
+      case "task.note": return line("user", d.text, { to: d.to });
+      case "note.read": return line("note", `${ev.actor.name} a reçu ton message`);
+      case "exchange.opened": return line("talk", d.position ? `${d.text}\n${d.position}` : d.text, { to: d.to, debate: d.kind === "debate" });
+      case "exchange.said": {
+        const x = e.state.exchanges.find((o) => o.id === d.exchangeId)!;
+        return line("talk", d.text, { to: ev.actor.name === x.from ? x.to : x.from, debate: x.kind === "debate", ...(d.accord !== undefined ? { accord: d.accord } : {}) });
+      }
+      case "exchange.waiting": return line("alert", `${d.taskId} : à toi de trancher le débat. ${d.reason}.`);
+      case "exchange.closed": return this.closing(e, ev);
+      case "handover.refused": return line("note", `${d.taskId} : tu as gardé le même agent`);
       case "result.approved": return line("done", `${d.taskId} validée. Les fichiers sont dans ton projet.`);
       case "result.rejected": return line("user", `${d.taskId} refusée : ${d.comment}`);
       case "apply.failed": return line("alert", `${d.taskId} : écriture arrêtée. ${d.detail}`);
-      case "apply.undone": return line("done", `${d.taskId} annulée. Ton projet est revenu comme avant cette tâche.`);
+      case "apply.undone": return line("done", `${d.taskId} annulée. Ton projet est revenu comme avant cette tâche.${e.state.tasks[d.taskId]?.commit ? " Son commit reste dans Git : enregistre ce retour dans un nouveau commit si tu veux." : ""}`);
+      case "result.committed": return line("done", `${d.taskId} enregistrée dans Git : commit ${d.commit.slice(0, 8)} sur ${d.branch}. Rien n'a été envoyé.`);
       case "launch.refused": return line("alert", `${d.taskId} n'a pas été lancée. ${d.reason}.`);
       case "workspace.restored": return line("note", `${d.taskId} : ${TEXTS.restored.toLowerCase()}`);
       case "memory.proposed": return line("note", `${ev.actor.name} propose de retenir : ${d.entry.texte}`);
+      case "cap.noticed": return line("alert", d.text);
       case "task.due_signalled": return line("alert", `${d.taskId} : la date choisie (${d.date}) est dépassée.`);
       case "settings.pause": return line("note", d.paused ? "Relay est en pause" : "Relay reprend");
       default: return [];
     }
+  }
+
+  /** Fin d'un échange, en une ligne. */
+  private closing(e: Engine, ev: EventRecord) {
+    const d = ev.data, x = e.state.exchanges.find((o) => o.id === d.exchangeId)!;
+    const kept = d.kept ? `avis de ${d.kept} retenu` : "", text = d.text ? ` ${d.text}` : "";
+    const say: Partial<Record<string, string>> = {
+      agreed: `Débat terminé : ${x.to} est d'accord avec ${x.from}`,
+      conceded: `Débat terminé : ${x.from} suit l'avis de ${x.to}.${text}`,
+      atlas: `Atlas a tranché : ${kept}.${text}`,
+      x: `Tu as répondu${kept ? ` : ${kept}` : ""}.${text}`,
+      stopped: "Tu as coupé l'échange. L'agent continue seul.",
+      failed: `${x.to} n'a pas répondu : ${d.text ?? ""}. ${x.from} continue seul.`,
+      cut: "Échange arrêté sans conclusion",
+    };
+    const out = say[d.outcome];
+    return out ? [{ seq: ev.seq, time: ev.time, who: ev.actor.name, kind: "talk-end", text: out, task: d.taskId }] : [];
   }
 
   private file() { return path.join(this.root, "relay.json"); }
@@ -520,6 +727,19 @@ function filters(f: any): Filtres {
   return out;
 }
 
+/** Le projet, ou un dossier au-dessus, contient « .git ». Sans appeler Git : la page le demande souvent. */
+function inGit(dir: string): boolean {
+  for (let d = dir; ; d = path.dirname(d)) {
+    if (fs.existsSync(path.join(d, ".git"))) return true;
+    if (path.dirname(d) === d) return false;
+  }
+}
+
+/** Commandes de test trouvées dans le projet. Rien n'est lancé : X les accepte avec le plan, puis les lance d'un clic. */
+function projectTests(dir: string): string[] {
+  return findChecks(dir).map((c) => [c.file, ...c.args].join(" ")).filter((c) => { try { parseCommand(c); return true; } catch { return false; } });
+}
+
 /** Fiche d'un terminal pour la page. */
 const sheet = (t: ReturnType<Terminals["list"]>[number]) => ({
   id: t.id, commande: t.command, etat: { active: "actif", finished: "fini", error: "erreur" }[t.state], origine: t.origin === "user" ? "toi" : "relay",
@@ -529,8 +749,8 @@ const sheet = (t: ReturnType<Terminals["list"]>[number]) => ({
 /** Garde seulement ce que X peut changer. Les valeurs sont contrôlées dans plan.ts. */
 function change(c: any): TaskChange {
   const out: Record<string, unknown> = {};
-  for (const k of ["objective", "scope", "criteria", "dependencies", "tool", "risky", "tests"]) if (c?.[k] !== undefined) out[k] = c[k];
+  for (const k of ["objective", "scope", "criteria", "dependencies", "tool", "risky", "tests", "isolated"]) if (c?.[k] !== undefined) out[k] = c[k];
   if (out.dependencies !== undefined && !Array.isArray(out.dependencies)) throw new Refused("incomplete", TEXTS.incomplete);
-  if (out.risky !== undefined && typeof out.risky !== "boolean") throw new Refused("incomplete", TEXTS.incomplete);
+  for (const k of ["risky", "isolated"]) if (out[k] !== undefined && typeof out[k] !== "boolean") throw new Refused("incomplete", TEXTS.incomplete);
   return out as TaskChange;
 }

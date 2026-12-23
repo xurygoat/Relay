@@ -1,4 +1,5 @@
 import type { AgentRef, Contract, Role } from "./types.ts";
+import type { ReplyAs } from "./exchange.ts";
 import type { PlannedTask } from "./plan.ts";
 
 /** Un outil prêt à travailler. */
@@ -36,6 +37,12 @@ export interface LaunchContext {
   targets?: string;
   /** Demande de X, pour le rôle « plan ». */
   request?: string;
+  /** Collègues à consulter, agents à qui confier la suite, et réponses encore permises. */
+  colleagues?: { name: string; mission?: string }[];
+  successors?: string[];
+  talksLeft?: number;
+  /** Pour le rôle « reply » : ce qui est attendu, et entre qui. */
+  replyTo?: { as: ReplyAs; from: string; to: string };
   /** Changements à relire, pour le rôle « review ». */
   diff?: string;
 }
@@ -43,8 +50,8 @@ export interface LaunchContext {
 /**
  * Lien avec un outil. Le programme parle en lignes JSON :
  *   agent vers moteur : message, delta, activity, session, request, finished, usage, quota,
- *                       propose_contract, plan, intent, verdict, done, failed
- *   moteur vers agent : start, answer
+ *                       propose_contract, plan, intent, verdict, exchange, reply, noted, done, failed
+ *   moteur vers agent : start, answer, exchange_answer, note
  * Le moteur envoie « start » seulement après avoir noté le programme dans le journal.
  */
 export interface Adapter {
@@ -53,6 +60,6 @@ export interface Adapter {
   env?: Record<string, string>;
   /** Données propres à l'outil, ajoutées au message « start ». */
   extra(ctx: LaunchContext): Record<string, unknown>;
-  /** Essaie réellement la protection. En cas de doute, répondre false. */
-  probeProtection(workspace: string): Promise<boolean>;
+  /** Essaie réellement la protection. En cas de doute, « ok » est faux et « detail » dit pourquoi, pour X. */
+  probeProtection(workspace: string): Promise<{ ok: boolean; detail: string }>;
 }

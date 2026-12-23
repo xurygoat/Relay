@@ -45,7 +45,8 @@ Fichiers : `src/codex.ts`, `src/codex-agent.ts`, `test/codex.test.ts`. Modèle �
   - `{t:"plan", plan}` rôle plan ; `{t:"verdict", ok, detail}` rôle review ; enfin `{t:"done", detail}` ou `{t:"failed", detail}`
 - Une demande par fichier. `sha256` est l'empreinte du contenu attendu : sans elle, une écriture coupée devient incertaine. Tout message inconnu, ou un `finished` sans accord, arrête l'agent.
 - Rôles `plan` et `review` : lecture seule. Une demande d'action y est une faute. Consignes : `systemPrompt(ctx)`, `userPrompt(ctx)` et `lastJson(texte)` dans `prompts.ts`.
-- `probeProtection()` renvoie `true` seulement si l'isolation a été réellement essayée.
+- `probeProtection()` renvoie `{ ok, detail }`. `ok` est vrai seulement si l'isolation a été réellement essayée, et `detail` dit à X ce qui manque.
+- Un contrat peut contenir des preuves « command » (`checks.ts`) : Relay les lance dans une copie jetable, toujours après un clic de X. `launcher()` peut être remplacé par un lanceur isolé qui rend aussi `{ child, stop }`.
 
 ## Modules et onglets
 
@@ -58,3 +59,28 @@ Fichiers : `src/codex.ts`, `src/codex-agent.ts`, `test/codex.test.ts`. Modèle �
 - Terminal : le serveur annonce seulement qu'il y a du nouveau, la page lit la suite avec `terminalRead`. La sortie n'entre jamais dans le journal.
 - Action proposée par Atlas : message `intent` de l'agent, contrôlé par `commands.ts`. La carte reste côté serveur, la page n'envoie que son numéro, et elle périme dès que l'état change. Ajouter une action au catalogue augmente la consigne d'Atlas (2 500 caractères au plus).
 - `chat.message` peut contenir `to` (rôle nommé) et `files` (chemin et empreinte, jamais le contenu). `project.relocated` : X a indiqué le nouveau dossier.
+
+## Collaboration entre agents
+Fichiers : `src/exchange.ts` (règles, consignes, textes), `test/exchange.test.ts`. Le moteur décide, `exchange.ts` lit et formule.
+- Outils d'un agent au travail : `ask_colleague`, `open_debate`, `answer_debate`, `pass_on`. Un vérificateur a les trois premiers. Un agent consulté (rôle `reply`) et Atlas n'en ont aucun : pas de chaîne d'échanges.
+- Agent vers moteur : `{t:"exchange", id, tool, args}` et `{t:"reply", text}`. Moteur vers agent : `{t:"exchange_answer", id, text}`. L'appel attend la réponse.
+- Le rôle `reply` lit la copie de la tâche, sans écrire. Toute demande d'action l'arrête. Il ne prend jamais `activeRun`, compte dans le plafond de lancements et dans `exchangeCap` (4 par tâche, réglable en bas de page, 0 pour couper), et s'arrête après 5 minutes.
+- Mode manuel : X autorise chaque échange avant le lancement du collègue. Mode automatique : il part seul.
+- Débat : deux réponses du collègue au plus, puis Atlas tranche sur les faits. X tranche si Atlas doute, si la tâche est risquée ou si un plafond est atteint. X peut répondre ou couper à tout moment.
+- Un accord entre agents ne valide rien. Si l'auteur gagne un débat contre le vérificateur, quel que soit celui qui l'a ouvert, `reviewFrom` écarte l'ancien avis et une nouvelle relecture est obligatoire.
+- Passation : `pass_on` met la tâche en pause avec `t.handover`. Seul X la confie (`acceptHandover`) : même périmètre, mêmes droits, mêmes preuves, nouvel agent. L'agent suivant part sans session, avec `takeover` (fichiers changés, dernier message) et la note. `takeover` sert aussi quand X change lui-même d'agent ou d'outil.
+- Une carte de passation porte `handover.id`, exigé pour accepter ou refuser. L'accord est dans `contract.accepted` (`handover: true`), en un seul événement. Changer d'agent ou d'outil efface la session de travail.
+- Après `pass_on`, toute action et tout échange sont refusés. L'agent est arrêté après une minute (`passMs`) s'il n'a pas fini. Une modification en attente doit d'abord avoir sa réponse.
+- Le rappel d'un échange donne l'argument de l'avis retenu, et à part la phrase de X ou la raison d'Atlas.
+- Si Codex a été arrêté pendant une attente, le résultat lui revient par `lateResult` : un bloc entre deux marques tirées au hasard, présenté comme une donnée. `thread/inject_items` pourrait le rendre comme un vrai résultat d'outil, mais son effet avec un vrai modèle n'est pas vérifié.
+- Une simulation ne consulte que des agents simulés, et un vrai agent que de vrais agents. Sans arbitre du même genre, X tranche.
+- `speak()` revérifie tout avant chaque lancement : arrêt demandé, mode, plafonds. L'essai de protection ne vaut que pour l'agent, l'outil et le modèle exacts qui l'ont passé. Un passage en manuel remet l'échange en attente de X (`exchange.held`).
+- Un collègue encore actif après une coupure retient la tâche (`program_alive`) jusqu'à sa fermeture.
+- Un agent reçoit la version masquée d'une réponse ou d'un message, celle du journal.
+- Options du moteur : `colleagues(contrat, agent)`, `arbiter(agent)`, `replyMs`. Sans elles, les agents travaillent seuls.
+- X écrit à un agent : `tellAgent` (réservé à X, action `tell`), pendant son travail ou avant un lancement. Moteur vers agent : `{t:"note", id, text}`. Agent vers moteur, quand le modèle a reçu le texte : `{t:"noted", id}`. Le message rejoint les remarques de X, donc le vérificateur et l'agent suivant le lisent aussi. Il ne change ni contrat ni droit.
+- Un message en attente reste dans `t.unread`, entier, et passe au début du prochain lancement. Il rejoint les remarques une fois reçu. Tant qu'il en reste un, `conclude` renvoie la tâche à « prête » : rien n'arrive à la validation. Au plus 5 000 caractères par message, refusé au-delà.
+- `tellAgent` reçoit le nom de l'agent et la version acceptée affichés à X (`tellable`), et refuse si l'un a changé.
+- Un agent qui finit sans avoir lu un message met la tâche en pause : le travail ne part pas en vérification sans lui.
+- Claude lit le message entre deux actions, ou dans un nouveau tour s'il finissait. Codex le reçoit par `turn/steer`, jamais pendant une demande en attente, car Relay peut alors arrêter le tour.
+- Au plus trois échanges terminés sont rappelés à l'agent suivant, en court.

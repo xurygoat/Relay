@@ -21,7 +21,8 @@ export const RETRIES = 1;
 
 const accepted = (t: Task): Contract => t.contracts[(t.acceptedVersion || t.contracts.length) - 1]!;
 const over = (t: Task) => t.state === "validated" || t.state === "cancelled";
-const runsOf = (s: State, id: string) => Object.values(s.runs).filter((r) => r.taskId === id);
+/** Les réponses entre collègues ne sont ni du travail ni une relecture. */
+const runsOf = (s: State, id: string) => Object.values(s.runs).filter((r) => r.taskId === id && r.role !== "reply");
 
 const touches = (a: Contract, b: Contract) => {
   const clean = (c: Contract) => c.scope.map((p) => normalizeRelative(p) ?? p);
@@ -55,7 +56,7 @@ export function heldBy(s: State, t: Task, launching: ReadonlySet<string>): strin
 /** Relectures déjà lancées pour le travail actuel. Un arrêt de Relay ne compte pas contre l'agent. */
 function reviewTries(s: State, t: Task) {
   const runs = runsOf(s, t.id);
-  const since = runs.slice(runs.findLastIndex((r) => r.role === "work") + 1).filter((r) => r.ended?.outcome !== "crash");
+  const since = runs.slice(runs.findLastIndex((r) => r.role === "work") + 1).filter((r) => r.role === "review" && r.ended?.outcome !== "crash");
   return { count: since.length, stopped: since.at(-1)?.ended?.outcome === "stopped" };
 }
 
@@ -92,6 +93,8 @@ function line(s: State, t: Task, live: Live): { urgent: boolean; text: string } 
   const say = (text: string, urgent = true) => ({ urgent, text: `${t.id} (${short(c.objective, 80)}) : ${text}.` });
   if (t.activeRun) {
     const run = s.runs[t.activeRun]!;
+    const x = s.exchanges.find((o) => o.runId === run.id && o.next !== "closed" && o.next !== "opener");
+    if (x) return x.next === "x" || x.next === "allow" ? say(`${x.from} et ${x.to} attendent ta réponse`) : say(`${x.from} attend la réponse de ${x.to}`, false);
     return say(`${run.agent.name} ${run.role === "review" ? "vérifie" : "travaille"}`, false);
   }
   switch (t.state) {

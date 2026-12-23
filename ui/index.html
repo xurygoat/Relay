@@ -26,7 +26,7 @@
     <div id="tabs" role="tablist" aria-label="Écrans du projet" hidden></div>
     <div id="p-discussion" role="tabpanel" aria-labelledby="o-discussion">
     <div id="feed" role="log" aria-label="Discussion" tabindex="0"></div>
-    <div id="asks"></div>
+    <div id="asks" role="region" aria-label="À décider" tabindex="-1"></div>
     <form id="composer" hidden>
       <div id="joints"></div>
       <textarea id="text" rows="2" aria-label="Message pour Atlas" placeholder="Décris à Atlas ce que tu veux changer dans ce projet"></textarea>
@@ -35,7 +35,7 @@
     </form>
     </div>
   </main>
-  <aside aria-label="Tâches"><h2>Tâches</h2><div id="tasks"></div></aside>
+  <aside aria-label="Tâches"><h2>Tâches</h2><div id="tasks" role="region" aria-label="Liste des tâches" tabindex="-1"></div></aside>
 </div>
 <footer id="footer"></footer>
 <div id="toast" role="alert" hidden></div>
@@ -54,7 +54,15 @@
 <dialog id="d-joindre" aria-label="Joindre un fichier"></dialog>
 <dialog id="d-project" aria-label="Projet"></dialog>
 <dialog id="d-points" aria-label="Points de retour"></dialog>
+<dialog id="d-commit" aria-label="Commit local"></dialog>
 <dialog id="d-diff"><h2 id="diff-title"></h2><div id="diff"></div><div class="row end" id="diff-actions"></div></dialog>
+<dialog id="d-talk" aria-labelledby="talk-title"><form>
+  <h2 id="talk-title"></h2><label for="talk-text" id="talk-about"></label>
+  <textarea id="talk-text" rows="4"></textarea>
+  <p class="muted">Ton message guide l'agent. Il ne change ni son périmètre ni ses droits.</p>
+  <p class="error" id="talk-error" role="alert"></p>
+  <div class="row end"><button type="button" data-close>Annuler</button><button class="main-action">Répondre</button></div>
+</form></dialog>
 <dialog id="d-reject"><form>
   <h2>Demander une correction</h2><label for="comment">Qu'est-ce qu'il faut corriger ?</label>
   <textarea id="comment" rows="4"></textarea>

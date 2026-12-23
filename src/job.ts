@@ -1,6 +1,6 @@
 import { spawn, execFileSync } from "node:child_process";
-import path from "node:path";
 import { createInterface } from "node:readline";
+import { helperCommand } from "./aide.ts";
 import { cleanEnv } from "./process.ts";
 
 export interface Job {
@@ -16,12 +16,7 @@ export interface Jobs {
 const windows = process.platform === "win32";
 
 export async function openJobs(): Promise<Jobs> {
-  const exe = windows
-    ? path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
-    : process.execPath;
-  const args = windows
-    ? ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", path.join(import.meta.dirname, "job-host.ps1")]
-    : [import.meta.filename, "--job-host"];
+  const [exe, args] = windows ? helperCommand("groupes", "job-host.ps1") : [process.execPath, [import.meta.filename, "--job-host"]];
   const host = spawn(exe, args, { windowsHide: true, env: cleanEnv() });
   const pending = new Map<number, { finish(error?: Error, value?: number): void }>();
   let failure: Error | undefined;

@@ -3,8 +3,14 @@ import { canMove } from "./states.ts";
 
 export const emptyState = (): State => ({
   projectDir: "", mode: "manual", paused: false, cap: { launches: 30, workMs: 2 * 60 * 60_000 },
-  tasks: {}, runs: {}, actions: {}, tokens: {}, quotas: {}, plans: [], memory: [],
+  tasks: {}, runs: {}, actions: {}, tokens: {}, quotas: {}, plans: [], memory: [], exchanges: [], exchangeCap: 4,
 });
+
+/** Une fois reçu, un message rejoint les remarques : le vérificateur et l'agent suivant le voient aussi. */
+function noteRead(t: Task, ids: string[]) {
+  t.comments.push(...(t.unread ?? []).filter((n) => ids.includes(n.id)).map((n) => n.text));
+  t.unread = (t.unread ?? []).filter((n) => !ids.includes(n.id));
+}
 
 /** L'état est toujours recalculé à partir du journal : même code en direct et à la reprise. */
 export function apply(s: State, e: EventRecord): void {
@@ -19,6 +25,11 @@ export function apply(s: State, e: EventRecord): void {
       id, state: "draft", reason, contracts: [contract],
       acceptedVersion: 0, evidence: [], comments: [], failures: 0, sessions: {},
     };
+  };
+  const exchange = () => {
+    const x = s.exchanges.find((o) => o.id === d.exchangeId);
+    if (!x) throw new Error(`Événement ${e.seq} : échange inconnu`);
+    return x;
   };
   if (d.runId && s.runs[d.runId]) s.runs[d.runId]!.lastEventAt = e.time;
 
@@ -42,26 +53,46 @@ export function apply(s: State, e: EventRecord): void {
     case "plan.decided": s.plans.find((p) => p.id === d.planId)!.decided = d.decision; break;
     case "atlas.report": s.plans.find((p) => p.id === d.planId)!.report = { text: d.text, runs: d.runs, complete: d.complete }; break;
     case "contract.proposed": task().contracts.push(d.contract); break;
-    case "contract.accepted": { const t = task(); t.acceptedVersion = d.version; t.failures = 0; break; }
+    case "contract.accepted": {
+      const t = task(), old = t.contracts[t.acceptedVersion - 1]?.agent, now = t.contracts[d.version - 1]!.agent;
+      // Un nouvel agent ne reprend jamais la conversation du précédent.
+      if (old && (old.name !== now.name || old.tool !== now.tool)) delete t.sessions.work;
+      t.acceptedVersion = d.version;
+      t.failures = 0;
+      if (d.handover) t.handover!.status = "accepted";
+      break;
+    }
     case "launch.refused": task().lastRefusal = d.code; break;
     case "run.starting": {
       s.runs[d.runId] = {
         id: d.runId, taskId: d.taskId, role: d.role, agent: d.agent, contractVersion: d.contractVersion,
-        protectionVerified: d.protectionVerified, startedAt: e.time, lastEventAt: e.time,
+        protectionVerified: d.protectionVerified, ...(d.protectionDetail ? { protectionDetail: d.protectionDetail } : {}), startedAt: e.time, lastEventAt: e.time,
+        ...(d.exchangeId ? { exchangeId: d.exchangeId } : {}),
       };
+      // Une réponse à un collègue n'est pas le travail de la tâche.
+      if (d.role === "reply") break;
       if (d.role === "plan") { s.atlasRun = d.runId; break; }
       const t = task();
       t.activeRun = d.runId;
       delete t.lastRefusal;
+      if (d.role === "work" && t.unread?.length) s.runs[d.runId]!.notes = t.unread.map((n) => n.id);
+      // X a relancé sans répondre à la proposition : elle est abandonnée.
+      if (d.role === "work" && t.handover?.status === "proposed") delete t.handover;
       break;
     }
     case "run.spawned": s.runs[d.runId]!.pid = d.pid; break;
     case "run.ended": {
       s.runs[d.runId]!.ended = { outcome: d.outcome, workMs: d.workMs, workMsIsMinimum: d.workMsIsMinimum };
       if (s.runs[d.runId]!.role === "plan") { delete s.atlasRun; break; }
+      if (s.runs[d.runId]!.role === "reply") break;
       const t = task();
       delete t.activeRun;
+      // La consigne de départ contenait ces messages. Après une coupure, ils sont redonnés.
+      if (d.outcome === "done") noteRead(t, s.runs[d.runId]!.notes ?? []);
       if (d.outcome === "lost") t.failures++;
+      if (d.handover) t.handover = { ...d.handover, id: d.runId };
+      // Après une coupure, la note de passation sert encore.
+      else if (s.runs[d.runId]!.role === "work" && ["done", "failed"].includes(d.outcome)) delete t.handover;
       break;
     }
     case "action.requested":
@@ -79,11 +110,50 @@ export function apply(s: State, e: EventRecord): void {
     case "action.started": { const a = s.actions[d.actionId]!; a.status = "started"; a.before = d.before; break; }
     case "action.finished": s.actions[d.actionId]!.status = d.ok ? "done" : "failed"; break;
     case "action.reconciled": { const a = s.actions[d.actionId]!; a.status = d.status; a.reason = d.reason; break; }
-    case "evidence.added": task().evidence.push({ ...d.evidence, at: e.time }); break;
+    case "evidence.added": {
+      const t = task();
+      t.evidence.push({ ...d.evidence, at: e.time });
+      if (d.evidence.kind === "review" && d.evidence.ok && t.activeRun && s.runs[t.activeRun]?.contested) t.reviewFrom = t.evidence.length;
+      break;
+    }
     case "check.started": task().checking = d.checkId; break;
     case "check.ended": delete task().checking; break;
     case "result.approved": { const t = task(); t.approvedFingerprint = d.fingerprint; if (t.applied) t.applied.done = true; break; }
     case "result.rejected": { const t = task(); t.comments.push(d.comment); t.failures = 0; break; }
+    case "settings.exchanges": s.exchangeCap = d.perTask; break;
+    // Anciens journaux : l'accord est maintenant dans « contract.accepted ».
+    case "handover.accepted": task().handover!.status = "accepted"; break;
+    case "handover.refused": task().handover!.status = "refused"; break;
+    case "exchange.opened":
+      s.exchanges.push({
+        id: d.exchangeId, taskId: d.taskId, runId: d.runId, kind: d.kind, from: e.actor.name, to: d.to, text: d.text,
+        ...(d.position ? { position: d.position } : {}), turns: [], next: d.next,
+      });
+      break;
+    case "exchange.allowed": { const x = exchange(); x.next = "colleague"; x.allowed = true; break; }
+    case "exchange.held": exchange().next = "allow"; break;
+    case "exchange.said": {
+      const x = exchange();
+      x.turns.push({ by: e.actor.name, text: d.text, ...(d.accord !== undefined ? { accord: d.accord } : {}) });
+      x.next = d.next;
+      break;
+    }
+    case "exchange.waiting": { const x = exchange(); x.next = "x"; x.reason = d.reason; break; }
+    case "exchange.closed": {
+      const x = exchange();
+      x.next = "closed";
+      x.outcome = d.outcome;
+      if (d.winner) x.winner = d.winner;
+      if (d.text) x.result = d.text;
+      // Son refus est remis en cause : le vérificateur doit relire. Lui seul peut changer son avis.
+      const t = task(), c = t.contracts[t.acceptedVersion - 1], run = s.runs[x.runId];
+      if (x.kind !== "debate" || !["agreed", "conceded", "atlas", "x"].includes(d.outcome)) break;
+      if (run?.role === "work" && x.to === c?.reviewer?.name && d.winner !== "colleague") t.reviewFrom = t.evidence.length;
+      if (run?.role === "review" && x.to === c?.agent.name && d.winner !== "opener") run.contested = true;
+      break;
+    }
+    case "task.note": (task().unread ??= []).push({ id: d.noteId, text: d.text }); break;
+    case "note.read": noteRead(task(), [d.noteId]); break;
     case "usage.reported": s.tokens[d.runId] = d.tokens; break;
     case "quota.reported": s.quotas[d.tool] = d.quota; break;
     case "run.session":
@@ -93,6 +163,7 @@ export function apply(s: State, e: EventRecord): void {
     case "workspace.reset": { const t = task(); t.sessions = {}; delete t.applied; break; }
     case "apply.started": task().applied = { files: d.files }; break;
     case "apply.undone": task().undone = true; break;
+    case "result.committed": task().commit = { id: d.commit, branch: d.branch }; break;
     // La copie n'est plus celle dont l'agent se souvient : il repart avec une consigne neuve.
     case "workspace.restored": task().sessions = {}; break;
     case "memory.proposed": s.memory.push(d.entry); break;
@@ -100,7 +171,7 @@ export function apply(s: State, e: EventRecord): void {
     // Gardés pour l'historique, sans effet sur l'état.
     case "engine.recovered": case "agent.message": case "agent.activity":
     case "chat.message": case "task.changed": case "apply.failed":
-    case "task.due": case "task.due_signalled": break;
+    case "task.due": case "task.due_signalled": case "cap.noticed": break;
     default: throw new Error(`Événement inconnu : ${e.type}`);
   }
 

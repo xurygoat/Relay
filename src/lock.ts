@@ -6,10 +6,10 @@ import { createHash } from "node:crypto";
  * Un seul moteur par dossier. Le verrou est tenu par le système, donc il disparaît
  * tout seul si Relay est tué : pas de fichier de verrou oublié.
  */
-export async function lock(dir: string, onKnock?: () => void): Promise<() => Promise<void>> {
+export async function lock(dir: string, onKnock?: () => string | void): Promise<() => Promise<void>> {
   const name = address(dir);
   const listen = () => new Promise<net.Server>((ok, ko) => {
-    const server = net.createServer((s) => { s.on("error", () => {}); s.destroy(); onKnock?.(); });
+    const server = net.createServer((s) => { s.on("error", () => {}); s.end(onKnock?.() ?? ""); });
     server.once("error", ko);
     server.listen(name, () => ok(server));
   });
@@ -26,9 +26,14 @@ export async function lock(dir: string, onKnock?: () => void): Promise<() => Pro
   return () => new Promise((ok) => server.close(() => ok()));
 }
 
-/** Demande au Relay déjà ouvert de montrer sa fenêtre. */
-export function knock(dir: string): Promise<void> {
-  return new Promise((ok) => { const s = net.connect(address(dir)); s.on("error", () => ok()); s.on("close", () => ok()); });
+/** Demande au Relay déjà ouvert de montrer sa fenêtre. Il répond par le nom de cette fenêtre. */
+export function knock(dir: string): Promise<string> {
+  return new Promise((ok) => {
+    let text = "";
+    const s = net.connect(address(dir)), end = () => { s.destroy(); ok(text); };
+    s.setTimeout(3000, end);
+    s.setEncoding("utf8").on("data", (d) => { text = (text + d).slice(0, 50); }).on("error", end).on("close", end);
+  });
 }
 
 function address(dir: string): string {

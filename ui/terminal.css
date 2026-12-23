@@ -11,7 +11,7 @@
   gap: 6px;
 }
 .terminal-onglets button {
-  max-width: 28ch;
+  max-width: min(34ch, 100%);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -20,6 +20,14 @@
   border-color: var(--accent);
   color: var(--accent-text);
 }
+.terminal-onglets button[data-etat=fini]:not([aria-selected=true]) {
+  color: var(--soft);
+}
+.terminal-onglets button[data-etat=erreur],
+.terminal-onglets [aria-selected=true][data-etat=erreur] {
+  color: var(--bad);
+  border-color: var(--bad);
+}
 .terminal-recherche { flex: 1 1 18ch; min-width: 0; }
 .terminal-infos, .terminal-aide, .terminal-resultat, .terminal-erreur {
   margin: 4px 0;
@@ -27,12 +35,36 @@
   font-size: 13px;
 }
 .terminal-infos, .terminal-aide, .terminal-resultat { color: var(--soft); }
+.terminal-aide {
+  font-size: 12px;
+  opacity: 0.85;
+}
 .terminal-erreur { color: var(--bad); }
+.terminal-vide .terminal-infos {
+  margin: 10px 0 0;
+}
+.terminal-pied {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  margin-top: 4px;
+}
+.terminal-sortie {
+  padding: 2px 8px;
+  font-size: 12px;
+  color: var(--soft);
+  background: none;
+}
 .terminal-fenetre {
   --terminal-fond: #131619;
   --terminal-texte: #e9edee;
   position: relative;
   height: clamp(8rem, 32dvh, 24rem);
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
   overflow: auto;
   overflow-anchor: none;
   scrollbar-gutter: stable;
@@ -40,6 +72,9 @@
   color: var(--terminal-texte);
   font: 13px/1.35 "Cascadia Mono", Consolas, monospace;
   font-variant-ligatures: none;
+}
+.terminal-fenetre:focus + .terminal-pied .terminal-aide {
+  opacity: 1;
 }
 .terminal-ligne {
   min-height: 1lh;
@@ -68,3 +103,5 @@
   outline: 1px solid var(--accent);
   outline-offset: -1px;
 }
+.terminal-changements { max-height: 160px; overflow: auto; border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; }
+.terminal-changements ul { margin: 0; padding-left: 18px; overflow-wrap: anywhere; }

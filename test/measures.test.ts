@@ -148,7 +148,7 @@ test("les racines imbriquées sont distinctes et les PID réutilisés sont recon
 
 test("une aide PowerShell absente laisse les mesures Windows indisponibles", async () => {
   const absent = fileURLToPath(new URL("./aide-mesures-absente.exe", import.meta.url));
-  const sampler = new ComputerSampler(absent);
+  const sampler = new ComputerSampler([absent, []]);
   try {
     assert.equal(await sampler.sample(roots), null);
     const data = measures(emptyState(), new Date(), { computer: await sampler.sample(roots) });

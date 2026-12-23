@@ -1,10 +1,9 @@
 
 import { spawn } from "node:child_process";
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
-import { join } from "node:path";
 import { performance } from "node:perf_hooks";
 import { createInterface } from "node:readline";
-import { fileURLToPath } from "node:url";
+import { helperCommand } from "./aide.ts";
 import type { Role, State, Tokens } from "./types.ts";
 
 const tokenKeys = ["input", "output", "cacheRead", "cacheWrite"] as const;
@@ -176,7 +175,7 @@ type ComputerMeasures = ReturnType<typeof groupComputer>;
 const intervalMs = 5_000;
 
 export class ComputerSampler {
-  private executable: string;
+  private command: [string, string[]];
   private child?: ChildProcessWithoutNullStreams;
   private stopping = false;
   private pending?: Promise<void>;
@@ -185,8 +184,8 @@ export class ComputerSampler {
   private requestedAt = -Infinity;
   private closed = false;
 
-  constructor(executable = join(process.env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe")) {
-    this.executable = executable;
+  constructor(command = helperCommand("mesures", "memory-usage.ps1")) {
+    this.command = command;
   }
 
   async sample(roots: ProcessRoots): Promise<ComputerMeasures | null> {
@@ -213,10 +212,7 @@ export class ComputerSampler {
     if (this.stopping) return null;
     try {
       if (!this.child) {
-        const script = fileURLToPath(new URL("./memory-usage.ps1", import.meta.url));
-        const child = spawn(this.executable, ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "RemoteSigned", "-File", script], {
-          windowsHide: true, shell: false,
-        });
+        const child = spawn(...this.command, { windowsHide: true, shell: false });
         this.child = child;
         child.stderr.resume();
         child.on("error", () => {});

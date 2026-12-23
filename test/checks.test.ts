@@ -1,10 +1,13 @@
 // Tests du projet lancés par Relay après le travail d'un agent.
 import test from "node:test";
 import assert from "node:assert/strict";
+import childProcess from "node:child_process";
 import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";
+import { PassThrough } from "node:stream";
 import { ATLAS, USER, type Engine } from "../src/engine.ts";
-import { checkCopy, dropCheckCopy, parseCommand } from "../src/checks.ts";
+import { checkCopy, dropCheckCopy, launcher, parseCommand } from "../src/checks.ts";
 import { editPlan, toContracts } from "../src/plan.ts";
 import { openJobs, type Jobs } from "../src/job.ts";
 import type { Contract } from "../src/types.ts";
@@ -116,6 +119,28 @@ test("arrêter les tests ferme aussi ce qu'ils ont lancé", async () => {
   await e.close();
 });
 
+test("l'arrêt d'un test est réessayé après un échec, une fois à la fois", async (t) => {
+  const child = Object.assign(new childProcess.ChildProcess(), { pid: 123, stdin: new PassThrough() });
+  const spawn = t.mock.method(childProcess, "spawn", () => child);
+  syncBuiltinESMExports();
+  t.after(() => { spawn.mock.restore(); syncBuiltinESMExports(); });
+  let attempts = 0;
+  const launch = launcher(async () => ({
+    count: async () => 0,
+    async kill() { if (++attempts === 1) throw new Error("groupe encore actif"); },
+  }));
+  const { stop } = launch("node", [], { cwd: import.meta.dirname, env: {} });
+  const first = stop();
+  assert.equal(stop(), first);
+  await assert.rejects(first, /groupe encore actif/);
+  assert.equal(attempts, 1);
+  const retry = stop();
+  assert.equal(stop(), retry);
+  await retry;
+  await stop();
+  assert.equal(attempts, 2);
+});
+
 test("sans groupe fermé, le test n'est pas lancé", async () => {
   const base = sandbox(), mark = path.join(base, "lancé").replaceAll("\\", "/");
   const e = await open(base, good);
@@ -153,4 +178,12 @@ test("coupure pendant un test : il est noté interrompu et rien ne repart seul",
   assert.ok(fs.existsSync(path.join(base, "projet/node_modules/garde")));
   dropCheckCopy(left);
   await again.close();
+});
+
+test("X exige l'isolation pour une tâche, et rien d'autre ne la retire", () => {
+  const plan = toContracts({ taches: [{ objectif: "x", perimetre: ["src"], criteres: ["ok"], isolated: true }] }, { name: "Atlas", tool: "sim" }, 0).tasks;
+  assert.equal(plan[0]!.contract.protection, "standard");
+  const strict = editPlan(plan, "T1", { isolated: true }, []);
+  assert.equal(strict[0]!.contract.protection, "isolated");
+  assert.equal(editPlan(strict, "T1", { objective: "y" }, [])[0]!.contract.protection, "isolated");
 });

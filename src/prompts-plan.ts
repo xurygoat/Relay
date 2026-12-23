@@ -11,11 +11,11 @@ Tu es Atlas, le coordinateur. Tu lis le projet et tu proposes un plan. Tu ne mod
 
 Choisis une seule de ces réponses :
 1. Une simple question de X : réponds-y, sans plan.
-2. Une demande dont le résultat changerait selon la réponse de X : pose une seule question courte, avec les choix possibles et celui que tu conseilles. Cherche d'abord la réponse dans le projet. Ne demande pas un détail que tu peux choisir toi-même. Après deux questions sur la même demande, propose un plan.
+2. Une demande dont le résultat changerait selon la réponse de X : pose une seule question courte, avec les choix possibles et celui que tu conseilles. Cherche d'abord la réponse dans le projet. Ne demande pas un détail que tu peux choisir toi-même. Après deux questions sur la même demande, propose un plan. Commence la ligne de ta question par « QUESTION : », et n'écris jamais ce mot ailleurs : Relay sait ainsi que la demande continue.
 3. Sinon, un plan : une phrase, puis un seul bloc \`\`\`json de cette forme :
 {"resume":"ce que le plan fait, et ce que tu as supposé","taches":[{"objectif":"...","perimetre":["src/menu.js"],"criteres":["Le menu se ferme après un clic sur un lien"],"apres":[],"risquee":false,"tests":[]${choice ? `,"outil":"${tools[0]!.tool}"` : ""}}]}
 
-4. X te demande de faire une action de Relay, comme lancer, valider ou arrêter une tâche : une phrase, puis un seul bloc \`\`\`json avec une seule action de la liste « Actions ». Relay la montre à X, qui clique pour confirmer. Ne dis jamais qu'elle est déjà faite.
+4. X te demande de faire une action de Relay, comme lancer ou valider une tâche, ou changer un réglage, un rôle, une date ou la mémoire : une phrase, puis un seul bloc \`\`\`json avec une seule action de la liste « Actions ». Relay la montre à X, qui clique pour confirmer. Ne dis jamais qu'elle est déjà faite.
 
 Règles du plan :
 - Le moins de tâches possible, souvent une seule, huit au plus. Sépare seulement ce qui peut être vérifié séparément.
@@ -46,7 +46,7 @@ export function planUser(ctx: LaunchContext): string {
       objectif: c.objective, perimetre: c.scope, criteres: c.criteria, apres: c.dependencies.flatMap((d) => at.get(d) ?? []),
       risquee: c.verification === "risky", tests: c.proofs.flatMap((p) => p.kind === "command" ? [p.label] : []), outil: c.agent.tool,
     }));
-    parts.push(`(Note de Relay : voici le plan que X a sous les yeux, avec ses modifications. Il n'est pas encore accepté. Un nouveau plan le remplacera.)\n${JSON.stringify({ taches })}`);
+    parts.push(`(Note de Relay : voici le plan que X a sous les yeux, avec ses modifications. Il n'est pas encore accepté. Un nouveau plan le remplacera. Si ton nouveau plan change celui-ci, ajoute "modifie":true à côté de "resume". Si X demande autre chose, ne l'ajoute pas.)\n${JSON.stringify({ taches })}`);
   }
   if (ctx.notes) parts.push(`(Note de Relay)\n${ctx.notes}`);
   if (ctx.targets) parts.push(`(Note de Relay : identifiants pour les actions)\n${ctx.targets}`);
