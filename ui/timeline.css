@@ -1,0 +1,39 @@
+.relay-timeline {
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
+.relay-timeline section + section {
+  margin-block-start: 2rem;
+}
+
+.relay-timeline ul {
+  padding-inline-start: 1.5rem;
+}
+
+.relay-timeline li + li {
+  margin-block-start: 1rem;
+}
+
+.relay-timeline form,
+.relay-timeline label {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .5rem;
+}
+
+.relay-timeline input,
+.relay-timeline button {
+  max-inline-size: 100%;
+}
+
+.relay-timeline pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.relay-timeline :focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}

@@ -3,7 +3,7 @@ import { canMove } from "./states.ts";
 
 export const emptyState = (): State => ({
   projectDir: "", mode: "manual", paused: false, cap: { launches: 30, workMs: 2 * 60 * 60_000 },
-  tasks: {}, runs: {}, actions: {}, tokens: {}, quotas: {}, plans: [],
+  tasks: {}, runs: {}, actions: {}, tokens: {}, quotas: {}, plans: [], memory: [],
 });
 
 /** L'état est toujours recalculé à partir du journal : même code en direct et à la reprise. */
@@ -24,6 +24,7 @@ export function apply(s: State, e: EventRecord): void {
 
   switch (e.type) {
     case "project.opened": s.projectDir = d.projectDir; break;
+    case "project.relocated": s.projectDir = d.projectDir; break;
     case "settings.mode": s.mode = d.mode; break;
     case "settings.pause": s.paused = d.paused; break;
     case "settings.cap": s.cap = d.cap; break;
@@ -78,7 +79,9 @@ export function apply(s: State, e: EventRecord): void {
     case "action.started": { const a = s.actions[d.actionId]!; a.status = "started"; a.before = d.before; break; }
     case "action.finished": s.actions[d.actionId]!.status = d.ok ? "done" : "failed"; break;
     case "action.reconciled": { const a = s.actions[d.actionId]!; a.status = d.status; a.reason = d.reason; break; }
-    case "evidence.added": task().evidence.push(d.evidence); break;
+    case "evidence.added": task().evidence.push({ ...d.evidence, at: e.time }); break;
+    case "check.started": task().checking = d.checkId; break;
+    case "check.ended": delete task().checking; break;
     case "result.approved": { const t = task(); t.approvedFingerprint = d.fingerprint; if (t.applied) t.applied.done = true; break; }
     case "result.rejected": { const t = task(); t.comments.push(d.comment); t.failures = 0; break; }
     case "usage.reported": s.tokens[d.runId] = d.tokens; break;
@@ -90,9 +93,14 @@ export function apply(s: State, e: EventRecord): void {
     case "workspace.reset": { const t = task(); t.sessions = {}; delete t.applied; break; }
     case "apply.started": task().applied = { files: d.files }; break;
     case "apply.undone": task().undone = true; break;
+    // La copie n'est plus celle dont l'agent se souvient : il repart avec une consigne neuve.
+    case "workspace.restored": task().sessions = {}; break;
+    case "memory.proposed": s.memory.push(d.entry); break;
+    case "memory.accepted": case "memory.refused": s.memory = s.memory.filter((m) => m.id !== d.id); break;
     // Gardés pour l'historique, sans effet sur l'état.
     case "engine.recovered": case "agent.message": case "agent.activity":
-    case "chat.message": case "task.changed": case "apply.failed": break;
+    case "chat.message": case "task.changed": case "apply.failed":
+    case "task.due": case "task.due_signalled": break;
     default: throw new Error(`Événement inconnu : ${e.type}`);
   }
 

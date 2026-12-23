@@ -30,6 +30,10 @@ export interface LaunchContext {
   situation?: string;
   /** Raison pour laquelle le plan précédent d'Atlas a été refusé par Relay. */
   planProblem?: string;
+  /** Mission du rôle et mémoire du projet, pour le rôle « plan ». Déjà dans « briefing » pour les autres. */
+  notes?: string;
+  /** Identifiants que les actions proposées par Atlas peuvent utiliser. */
+  targets?: string;
   /** Demande de X, pour le rôle « plan ». */
   request?: string;
   /** Changements à relire, pour le rôle « review ». */
@@ -39,7 +43,7 @@ export interface LaunchContext {
 /**
  * Lien avec un outil. Le programme parle en lignes JSON :
  *   agent vers moteur : message, delta, activity, session, request, finished, usage, quota,
- *                       propose_contract, plan, verdict, done, failed
+ *                       propose_contract, plan, intent, verdict, done, failed
  *   moteur vers agent : start, answer
  * Le moteur envoie « start » seulement après avoir noté le programme dans le journal.
  */

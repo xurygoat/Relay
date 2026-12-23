@@ -7,6 +7,7 @@ const LOG = "relay-essai-suivi.txt";
 
 export const simulation = () => new SimulatedAdapter((ctx: LaunchContext): Scenario => {
   if (ctx.role === "plan") {
+    if (/^(mets|passe).*automatique/i.test(ctx.request!)) return { say: "Simulation : voici l'action que je propose.", steps: [], intent: { name: "mode", args: { mode: "auto" } } };
     return {
       say: `Simulation : je ne comprends pas vraiment ta demande, mais voici à quoi ressemble un plan.`,
       steps: [],

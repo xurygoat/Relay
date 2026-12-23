@@ -2,7 +2,7 @@
 <html lang="fr">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Relay</title><link rel="stylesheet" href="/style.css">
+<title>Relay</title><link rel="stylesheet" href="/style.css"><link rel="stylesheet" href="/reglages.css"><link rel="stylesheet" href="/equipe.css"><link rel="stylesheet" href="/fichiers.css"><link rel="stylesheet" href="/journal.css"><link rel="stylesheet" href="/memoire.css"><link rel="stylesheet" href="/mesures.css"><link rel="stylesheet" href="/terminal.css"><link rel="stylesheet" href="/timeline.css"><link rel="stylesheet" href="/mentions.css"><link rel="stylesheet" href="/panneaux.css">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23151719'/%3E%3Cpath d='M11 24V8h7a5 5 0 0 1 0 10h-7m7 0 5 6' fill='none' stroke='%2376D5BD' stroke-width='3'/%3E%3C/svg%3E">
 </head>
 <body>
@@ -15,7 +15,7 @@
 <div id="offline" role="alert" hidden>Relay est fermé. Double-clique sur <b>relay.cmd</b> pour le rouvrir.</div>
 <div class="columns">
   <nav aria-label="Projets">
-    <h2>Projets</h2><div id="projects"></div><button id="add">Ajouter un projet</button>
+    <h2>Projets</h2><div id="projects"></div><button id="add">Ajouter un projet</button><div id="archives"></div>
     <span class="grow"></span>
     <h2>Atlas utilise</h2>
     <select id="tool" aria-label="Outil d'Atlas"></select>
@@ -23,12 +23,17 @@
     <p id="tool-note" class="muted"></p>
   </nav>
   <main>
+    <div id="tabs" role="tablist" aria-label="Écrans du projet" hidden></div>
+    <div id="p-discussion" role="tabpanel" aria-labelledby="o-discussion">
     <div id="feed" role="log" aria-label="Discussion" tabindex="0"></div>
     <div id="asks"></div>
     <form id="composer" hidden>
+      <div id="joints"></div>
       <textarea id="text" rows="2" aria-label="Message pour Atlas" placeholder="Décris à Atlas ce que tu veux changer dans ce projet"></textarea>
+      <button type="button" id="joindre">Joindre</button>
       <button id="send" class="main-action">Envoyer</button>
     </form>
+    </div>
   </main>
   <aside aria-label="Tâches"><h2>Tâches</h2><div id="tasks"></div></aside>
 </div>
@@ -40,10 +45,15 @@
   <p>Relay travaille sur une copie. Ton dossier change seulement quand tu approuves un résultat.</p>
   <label for="dir">Dossier du projet</label>
   <div class="row"><input id="dir" autocomplete="off" spellcheck="false"><button type="button" id="pick">Parcourir</button></div>
+  <label class="check"><input type="checkbox" id="new"> Créer un nouveau dossier vide à cet endroit</label>
+  <div id="new-box" hidden><label for="new-name">Nom du nouveau dossier</label><input id="new-name" autocomplete="off" spellcheck="false"></div>
   <p class="error" id="add-error" role="alert"></p>
   <div class="row end"><button type="button" data-close>Annuler</button><button class="main-action">Ajouter</button></div>
 </form></dialog>
 <dialog id="d-plan" aria-label="Modifier une tâche du plan"></dialog>
+<dialog id="d-joindre" aria-label="Joindre un fichier"></dialog>
+<dialog id="d-project" aria-label="Projet"></dialog>
+<dialog id="d-points" aria-label="Points de retour"></dialog>
 <dialog id="d-diff"><h2 id="diff-title"></h2><div id="diff"></div><div class="row end" id="diff-actions"></div></dialog>
 <dialog id="d-reject"><form>
   <h2>Demander une correction</h2><label for="comment">Qu'est-ce qu'il faut corriger ?</label>

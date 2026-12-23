@@ -1,5 +1,6 @@
 import type { Contract } from "./types.ts";
 import { normalizeRelative } from "./paths.ts";
+import { validateCommand } from "./check-runner.ts";
 
 const filled = (v: unknown): v is string => typeof v === "string" && v.trim() !== "";
 const agentOk = (a: any) => a && filled(a.name) && filled(a.tool);
@@ -22,6 +23,7 @@ export function missingFields(c: Contract): string[] {
 }
 
 function proofOk(p: any): boolean {
+  if (p?.kind === "command") { try { validateCommand(p); return true; } catch { return false; } }
   if (p?.kind === "manual") return filled(p.description);
   return p?.kind === "file_contains" && filled(p.text) && normalizeRelative(p.path) !== null;
 }

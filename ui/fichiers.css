@@ -1,0 +1,146 @@
+.relay-fichiers {
+  min-width: 0;
+}
+
+.relay-fichiers [hidden] {
+  display: none;
+}
+
+.fichiers-recherche,
+.fichiers-pages {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .55rem;
+}
+
+.fichiers-recherche input[type="search"] {
+  flex: 1 1 12rem;
+  min-width: 0;
+}
+
+.fichiers-etat:empty,
+.fichiers-navigation p:empty,
+.fichiers-lecture p:empty {
+  display: none;
+}
+
+.fichiers-panneaux {
+  display: grid;
+  grid-template-columns: minmax(10rem, 1fr) minmax(0, 3fr);
+  gap: 1rem;
+  margin-top: .75rem;
+}
+
+.fichiers-navigation,
+.fichiers-texte,
+.fichiers-resultats {
+  overflow: auto;
+  max-height: 65vh;
+}
+
+.fichiers-navigation,
+.fichiers-texte {
+  border: 1px solid currentColor;
+  border-radius: .3rem;
+}
+
+.fichiers-navigation ul,
+.fichiers-resultats {
+  list-style: none;
+  margin: 0;
+  padding: .25rem;
+}
+
+.fichiers-navigation ul[role="group"] {
+  padding-left: 1.1rem;
+}
+
+.fichiers-libelle {
+  display: block;
+  padding: .25rem;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.fichiers-libelle::before {
+  display: inline-block;
+  width: 1em;
+  content: "";
+}
+
+.fichiers-navigation [aria-expanded="false"] > .fichiers-libelle::before {
+  content: "▸";
+}
+
+.fichiers-navigation [aria-expanded="true"] > .fichiers-libelle::before {
+  content: "▾";
+}
+
+.fichiers-navigation [role="treeitem"]:focus {
+  outline: none;
+}
+
+.fichiers-navigation [aria-selected="true"] > .fichiers-libelle,
+.fichiers-visee {
+  background-color: color-mix(in srgb, currentColor 13%, transparent);
+}
+
+.fichiers-navigation [role="treeitem"]:focus-visible > .fichiers-libelle {
+  outline: 2px solid currentColor;
+  outline-offset: -2px;
+}
+
+.fichiers-lecture h3 {
+  margin: 0 0 .5rem;
+  overflow-wrap: anywhere;
+}
+
+.fichiers-pages {
+  margin-block: .5rem;
+}
+
+.fichiers-rangee {
+  display: grid;
+  grid-template-columns: 5.5em minmax(max-content, 1fr);
+  width: max-content;
+  min-width: 100%;
+  min-height: 1.4em;
+}
+
+.fichiers-rangee span {
+  padding-inline: .5em;
+  text-align: right;
+  border-inline-end: 1px solid currentColor;
+  font-variant-numeric: tabular-nums;
+}
+
+.fichiers-rangee code {
+  padding-inline: .6em;
+  white-space: pre;
+  tab-size: 4;
+}
+
+.fichiers-resultats {
+  max-height: 16rem;
+}
+
+.fichiers-resultats li + li {
+  margin-top: .4rem;
+}
+
+.fichiers-resultats code {
+  display: block;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 42rem) {
+  .fichiers-panneaux {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .fichiers-navigation {
+    max-height: 35vh;
+  }
+}

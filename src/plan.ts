@@ -2,10 +2,11 @@ import type { ToolInfo } from "./adapter.ts";
 import { Refused, type AgentRef, type Contract } from "./types.ts";
 import { inScope, isSecret, normalizeRelative } from "./paths.ts";
 import { SKIP } from "./workspace.ts";
+import { MAX_CHECKS, parseCommand } from "./checks.ts";
 
 export interface PlannedTask { taskId: string; contract: Contract }
 /** Ce que X peut changer dans une tâche du plan. Les droits n'en font pas partie. */
-export interface TaskChange { objective?: string; scope?: string[]; criteria?: string[]; dependencies?: string[]; tool?: string; risky?: boolean }
+export interface TaskChange { objective?: string; scope?: string[]; criteria?: string[]; dependencies?: string[]; tool?: string; risky?: boolean; tests?: string[] }
 
 const MAX_TASKS = 8;
 const LIMITS = { objective: 1000, item: 500, items: 40 };
@@ -57,6 +58,15 @@ function findTool(v: unknown, tools: ToolInfo[], who: string): ToolInfo {
 
 const manual = (criteria: string[]): Contract["proofs"] => criteria.map((description) => ({ kind: "manual", description }));
 
+/** Commandes que Relay pourra lancer après le travail, chaque fois avec l'accord de X. */
+function testsOf(v: unknown, who: string): Contract["proofs"] {
+  if (v === undefined || v === null) return [];
+  if (!Array.isArray(v) || v.length > MAX_CHECKS) throw no(`${who} : ${MAX_CHECKS} tests au plus`);
+  return [...new Set(v.map((c) => sentence(c, `${who} : un test`, LIMITS.item)))].map((line) => {
+    try { return parseCommand(line); } catch (e: any) { throw no(`${who} : le test « ${line} » ne peut pas être lancé. ${e.message.replace(/\.$/, "")}`); }
+  });
+}
+
 /**
  * Transforme la réponse d'Atlas en contrats, ou refuse avec une raison lisible par X.
  * `plan` vient d'un modèle : rien n'y est cru sur parole. Les droits sont fixés ici, jamais par Atlas.
@@ -79,7 +89,7 @@ export function toContracts(plan: any, atlas: AgentRef, offset: number, tools: T
       return (k as number) - 1;
     });
     return {
-      after: [...new Set<number>(numbers)], criteria,
+      after: [...new Set<number>(numbers)], criteria, tests: testsOf(t?.tests, who),
       objective: sentence(t?.objectif, `${who} : l'objectif`, LIMITS.objective),
       scope: scopeOf(t?.perimetre, who),
       ...agents(t?.outil === undefined || t.outil === null || t.outil === "" ? own : findTool(t.outil, known, who), t?.risquee === true, known),
@@ -95,8 +105,8 @@ export function toContracts(plan: any, atlas: AgentRef, offset: number, tools: T
   }
   const id = (i: number) => `T${offset + order.indexOf(i) + 1}`;
   const tasks = order.map((i): PlannedTask => {
-    const { after, ...d } = drafts[i]!;
-    return { taskId: id(i), contract: { ...d, rights: ["write"], proofs: manual(d.criteria), dependencies: after.map(id), protection: "standard" } };
+    const { after, tests, ...d } = drafts[i]!;
+    return { taskId: id(i), contract: { ...d, rights: ["write"], proofs: [...manual(d.criteria), ...tests], dependencies: after.map(id), protection: "standard" } };
   });
   const summary = typeof plan.resume === "string" && plan.resume.trim() ? plan.resume.trim().slice(0, 2000) : tasks.map((t) => t.contract.objective).join(". ").slice(0, 2000);
   return { summary, tasks: separate(tasks) };
@@ -141,7 +151,10 @@ export function editPlan(tasks: PlannedTask[], taskId: string, change: TaskChang
     return { taskId, contract: {
       ...rest, objective, scope, criteria, dependencies, agent: people.agent, verification: people.verification,
       ...(people.reviewer ? { reviewer: people.reviewer } : {}),
-      proofs: change.criteria === undefined ? c.proofs : manual(criteria),
+      proofs: [
+        ...(change.criteria === undefined ? c.proofs.filter((p) => p.kind !== "command") : manual(criteria)),
+        ...(change.tests === undefined ? c.proofs.filter((p) => p.kind === "command") : testsOf(change.tests, who)),
+      ],
     } };
   });
   const done = new Set<string>();

@@ -1,5 +1,9 @@
 import { agir, ecouter, etatDesOutils, voir } from "./pont.js";
 import { planUi } from "./plan.js";
+import { panneaux } from "./panneaux.js";
+import { pointsUi } from "./points.js";
+import { composer } from "./composer.js";
+import { appliquer, monter as monterReglages } from "./reglages.js";
 const $ = (id) => document.getElementById(id);
 /** Tout le texte passe par textContent : ce qu'écrit un agent n'est jamais lu comme du HTML. */
 function el(tag, props = {}, ...kids) {
@@ -48,20 +52,27 @@ async function refresh() {
       if (wanted !== current) { again = true; continue; }
       offline(false);
       view = j;
-      if (!j.project && (current || j.projects.length)) { current = j.projects.find((p) => !broken.has(p.id))?.id ?? ""; again = !!current; }
+      if (!j.project && (current || j.projects.some((p) => !p.archived && !p.missing))) { current = j.projects.find((p) => !p.archived && !p.missing && !broken.has(p.id))?.id ?? ""; again = !!current; }
       draw();
     } while (again);
   } catch { offline(true); } finally { loading = false; }
 }
 function offline(v) { $("offline").hidden = !v; for (const id of ["send", "add", "pause"]) $(id).disabled = v; }
 
+const ecrans = panneaux({ barre: $("tabs"), main: document.querySelector("main"), agir, erreur: toast, rafraichir: refresh });
+const message = composer({ el, agir, erreur: toast, $ });
+monterReglages(document.body, {
+  lire: () => call("readPreferences"),
+  enregistrer: async (valeur, projet) => { await agir("savePreferences", { valeur, projet }); await refresh(); },
+});
 ecouter({
   message: (e) => {
+    if (e.t === "terminal") return ecrans.message(e);
     if (e.t === "delta" && e.project === current) { live[e.run] = (live[e.run] ?? "") + e.text; drawLive(); }
     if (e.t === "error") toast(e.text);
     if (e.t === "change" && (!e.project || e.project === current)) refresh();
   },
-  ouvert: refresh,
+  ouvert: () => { refresh(); ecrans.reprendre(); },
   coupe: () => offline(true),
 });
 
@@ -81,9 +92,18 @@ function put(id, data, make) {
 // --- Dessiner ---------------------------------------------------------------
 function draw() {
   const v = view, on = !!v.project;
-  put("projects", [v.projects, current], () => v.projects.map((p) => el("div", { className: "project" },
-    el("button", { type: "button", textContent: p.name, title: p.dir, "aria-current": String(p.id === current), on: () => { broken.delete(p.id); current = p.id; localStorage.setItem("project", current); live = {}; drawn.feed = ""; refresh(); } }),
-    el("button", { type: "button", className: "link", textContent: "×", title: `Retirer ${p.name} de la liste (rien n'est supprimé)`, "aria-label": `Retirer ${p.name} de la liste`, on: (e) => act(e.currentTarget, "removeProject", { project: p.id }) }))));
+  appliquer(v.preferences);
+  ecrans.dessiner(v);
+  put("projects", [v.projects, current], () => v.projects.filter((p) => !p.archived).map((p) => el("div", { className: "project" },
+    el("button", { type: "button", textContent: p.name, title: p.dir, "aria-current": String(p.id === current), on: () => {
+      if (p.missing) return openProject(p);
+      broken.delete(p.id); current = p.id; localStorage.setItem("project", current); live = {}; drawn.feed = ""; refresh();
+    } }),
+    el("button", { type: "button", className: "link", textContent: "…", title: `Options de ${p.name}`, "aria-label": `Options de ${p.name}`, on: () => openProject(p) }))));
+  const archived = v.projects.filter((p) => p.archived);
+  put("archives", archived, () => archived.length ? [el("details", { "data-key": "archives" }, el("summary", { textContent: `Archives (${archived.length})` }),
+    ...archived.map((p) => el("div", { className: "project" }, el("span", { className: "grow", textContent: p.name, title: p.dir }), el("button", { type: "button", className: "link", textContent: "Rétablir", on: (e) => act(e.currentTarget, "restoreProject", { project: p.id }) }))))] : []);
+  message.actualiser(v);
   $("project-name").textContent = v.projects.find((p) => p.id === current)?.dir ?? "";
   $("composer").hidden = $("mode-box").hidden = $("pause").hidden = !on;
   if (on) {
@@ -102,11 +122,13 @@ function draw() {
   if (last !== drawn.last) { drawn.last = last; live = {}; }
   if (put("feed", feedData, () => on ? feedNodes(v, plans) : [welcome()]) && low) feed.scrollTop = feed.scrollHeight;
   drawLive();
-  if (!on) { for (const id of ["asks", "tasks"]) { $(id).replaceChildren(); drawn[id] = ""; } $("footer").textContent = ""; return; }
-  put("asks", [v.pending, v.tasks.filter((t) => t.state === "uncertain")], () => [...v.pending.map(askCard), ...v.tasks.filter((t) => t.state === "uncertain").map(uncertainCard)]);
+  if (!on) { message.vider(); for (const id of ["asks", "tasks"]) { $(id).replaceChildren(); drawn[id] = ""; } $("footer").textContent = ""; return; }
+  // Ce qui attend X passe devant, dans la discussion.
+  const toDecide = v.tasks.filter((t) => t.accepted && t.state === "awaiting_approval");
+  put("asks", [v.pending, v.tasks.filter((t) => t.state === "uncertain"), toDecide, v.card, v.paused], () => [...(v.card ? [intentCard(v.card)] : []), ...v.pending.map(askCard), ...v.tasks.filter((t) => t.state === "uncertain").map(uncertainCard), ...toDecide.map(taskCard)]);
   put("tasks", [v.tasks, v.mode, v.paused], () => {
-    const shown = v.tasks.filter((t) => t.accepted).reverse();
-    return shown.length ? shown.map(taskCard) : [el("p", { className: "muted", textContent: "Les tâches apparaissent ici quand tu acceptes un plan." })];
+    const shown = v.tasks.filter((t) => t.accepted && !toDecide.includes(t)).reverse();
+    return shown.length ? shown.map(taskCard) : [el("p", { className: "muted", textContent: toDecide.length ? "La seule tâche ouverte attend ta décision, dans la discussion." : "Les tâches apparaissent ici quand tu acceptes un plan." })];
   });
   footer(v);
 }
@@ -118,6 +140,7 @@ function welcome() {
 }
 
 const NAMES = { claude: "Claude Code", codex: "Codex", simulation: "Simulation" };
+const openPoints = pointsUi({ el, act, $ });
 const { planCard } = planUi({ el, button, act, $, names: NAMES });
 function tools() {
   const s = view.settings;
@@ -139,7 +162,7 @@ function feedNodes(v, plans) {
   const out = [];
   if (!v.feed.length) out.push(el("div", { className: "empty" }, el("h1", { textContent: "Que veux-tu changer ?" }), el("p", { textContent: "Écris ta demande en bas. Atlas lit le projet et te propose un plan. Rien n'est modifié avant ton accord." })));
   for (const f of v.feed) {
-    if (f.kind === "user" || f.kind === "agent") out.push(el("div", { className: `msg ${f.kind}` }, el("b", { textContent: `${f.who === "X" ? "Toi" : f.who}  ${time(f.time)}` }), f.text));
+    if (f.kind === "user" || f.kind === "agent") out.push(el("div", { className: `msg ${f.kind}` }, el("b", { textContent: `${f.who === "X" ? "Toi" : f.who}  ${time(f.time)}` }), f.text, f.files && el("p", { className: "muted", textContent: `Fichiers joints : ${f.files.join(", ")}` })));
     else if (f.kind === "plan") out.push(planCard(f, v, plans.some((p) => p.id === f.plan)));
     else out.push(el("p", { className: f.kind, textContent: f.text }));
   }
@@ -166,6 +189,15 @@ function askCard(a) {
     a.preview && pre(a.preview),
     el("div", { className: "row" }, button("Accepter", "answer", { action: a.id, allow: true }, "main-action"), button("Refuser", "answer", { action: a.id, allow: false }, "refuse")));
 }
+/** Action proposée par Atlas : le texte vient du moteur, et rien n'est fait avant le clic. */
+function intentCard(c) {
+  const [title, ...lines] = c.text.split("\n");
+  return el("div", { className: "card" }, el("h3", { textContent: `Atlas propose : ${title}` }), el("p", { className: "intent", textContent: lines.join("\n") }),
+    el("div", { className: "row" }, el("button", { type: "button", className: "main-action", textContent: "Confirmer", on: async (e) => {
+      const done = await act(e.currentTarget, "confirmCard", { card: c.id }), t = view.tasks?.find((x) => x.id === c.task);
+      if (done && c.name === "diff" && t) await openDiff(t);
+    } }), button("Non", "refuseCard", {})));
+}
 function uncertainCard(t) {
   const picks = {};
   const ok = el("button", { type: "button", className: "main-action", textContent: "Enregistrer ma réponse", disabled: t.uncertain.length > 0, on: (e) => act(e.currentTarget, "resolve", { task: t.id, answers: picks, programClosed: t.programMaybeAlive }) });
@@ -181,6 +213,13 @@ function taskCard(t) {
   const b = [], id = { task: t.id }, idle = !view.paused;
   const go = (text, cls = "main-action") => idle && b.push(button(text, "launch", id, cls));
   if (t.active) b.push(button("Arrêter", "stop", id));
+  else if (t.checking) b.push(button("Arrêter les tests", "stopChecks", id));
+  else if (t.checks.length) {
+    if (t.state === "failed") go("Faire corriger");
+    if (idle) b.push(button(t.state === "failed" ? "Relancer les tests" : "Lancer les tests", "runChecks", id, t.state === "failed" ? "" : "main-action"));
+    b.push(button("Continuer sans ces tests", "skipChecks", id));
+    if (t.toReview) go("Faire vérifier", "");
+  }
   else if (t.state === "ready" && !t.waitsFor.length) go("Lancer");
   else if (["paused", "interrupted", "failed"].includes(t.state)) { go("Reprendre"); b.push(button("Recommencer à zéro", "restart", id)); }
   else if (t.state === "blocked") b.push(button("Recommencer à zéro", "restart", id));
@@ -188,10 +227,13 @@ function taskCard(t) {
   else if (t.state === "awaiting_approval") b.push(el("button", { type: "button", className: "main-action", "data-key": "see" + t.id, textContent: "Voir et décider", on: () => openDiff(t) }));
   if (["validated"].includes(t.state) && t.written) b.push(el("button", { type: "button", "data-key": "see" + t.id, textContent: "Voir les changements", on: () => openDiff(t) }));
   if (t.canUndo) b.push(button("Annuler ces changements", "undo", id));
-  if (!t.active && ["ready", "paused", "interrupted", "failed", "blocked", "to_verify"].includes(t.state)) b.push(button("Abandonner", "cancel", id, "refuse"));
-  return el("div", { className: "card" }, el("h3", { textContent: `${t.id}. ${t.objective}` }),
-    el("p", { className: `state ${TONE[t.state] ?? ""}`, textContent: t.active ? `${t.active.name} ${t.active.role === "review" ? "vérifie" : "travaille"}` : t.state === "ready" && t.waitsFor.length ? `Attend ${t.waitsFor.join(", ")}` : t.label[0].toUpperCase() + t.label.slice(1) }),
+  if (!t.active && !t.checking && ["ready", "paused", "interrupted", "failed", "blocked", "to_verify"].includes(t.state)) b.push(button("Abandonner", "cancel", id, "refuse"));
+  if (t.points && !t.checking) b.push(el("button", { type: "button", "data-key": "points" + t.id, textContent: "Points de retour", on: () => openPoints(t) }));
+  return el("div", { className: "card", id: `tache-${t.id}`, tabIndex: -1 }, el("h3", { textContent: `${t.id}. ${t.objective}` }),
+    el("p", { className: `state ${TONE[t.state] ?? ""}`, textContent: t.active ? `${t.active.name} ${t.active.role === "review" ? "vérifie" : "travaille"}` : t.checking ? "Relay lance les tests" : t.state === "ready" && t.waitsFor.length ? `Attend ${t.waitsFor.join(", ")}` : t.label[0].toUpperCase() + t.label.slice(1) }),
     !t.active && !["ready", "validated"].includes(t.state) && el("p", { className: "muted", textContent: t.reason }),
+    t.checks.length > 0 && !t.active && el("div", {}, el("p", {}, `Tests à lancer sur ton PC : `, el("code", { textContent: t.checks.join(", ") })),
+      !t.checking && el("p", { className: "alert", textContent: "Protection partielle : ces tests exécutent du code du projet, qui pourrait toucher au reste de ton PC. Ils tournent dans une copie jetable." })),
     t.halfWritten && el("p", { className: "alert", textContent: "L'écriture dans ton projet a été coupée. Ouvre les changements et approuve encore pour la terminer." }),
     t.outside.length > 0 && !t.active && el("div", {}, el("p", { className: "alert", textContent: `L'agent voulait aussi modifier : ${t.outside.join(", ")}` }), button("Autoriser et relancer", "widen", id)),
     b.length > 0 && el("div", { className: "row" }, ...b));
@@ -220,7 +262,8 @@ async function openDiff(t) {
   $("diff-title").textContent = `${t.id}. ${t.objective}`;
   $("diff").replaceChildren(
     ...(t.review ? [el("p", { textContent: `Avis de ${t.review.by} : ${t.review.detail}` })] : []),
-    ...(t.state === "awaiting_approval" && t.notTested.length ? [el("p", { className: "alert", textContent: "Non testé par Relay, à vérifier par toi :" }), el("ul", {}, ...t.notTested.map((x) => el("li", { textContent: x })))] : []),
+    ...(r.proofs.length ? [el("h3", { textContent: "Preuves" }), el("ul", {}, ...r.proofs.map((p) => el("li", { textContent: `${p.label} : ${p.status}${p.kind === "manual" ? ", à vérifier par toi" : ""}` })))] : []),
+    ...(r.conflicts.length ? [el("p", { className: "alert", textContent: `Ces fichiers ont aussi changé dans ton projet depuis le début : ${r.conflicts.join(", ")}. Relay ne les écrasera pas. Choisis « Recommencer à zéro » pour repartir de ta version.` })] : []),
     ...(r.files.length ? r.files.flatMap((f) => [el("h3", {}, el("code", { textContent: f.path }), ` ${f.kind}, +${f.added} −${f.removed}`), pre(f.text)]) : [el("p", { textContent: "Aucun fichier n'a été modifié." })]));
   const close = el("button", { type: "button", textContent: "Fermer", on: () => $("d-diff").close() });
   $("diff-actions").replaceChildren(close, ...(t.state === "awaiting_approval" ? [
@@ -233,7 +276,22 @@ $("d-reject").querySelector("form").addEventListener("submit", async (e) => {
   e.preventDefault();
   if (await act(e.submitter, "reject", { task: $("d-reject").dataset.task, comment: $("comment").value })) $("d-reject").close();
 });
-function openAdd() { $("dir").value = ""; $("add-error").textContent = ""; $("d-add").showModal(); }
+/** Nom, dossier et archives d'un projet. Rien n'est supprimé du disque. */
+function openProject(p) {
+  const box = $("d-project"), error = el("p", { className: "error", role: "alert" });
+  const run = async (button, name, data) => { error.textContent = ""; if (await act(button, name, { project: p.id, ...data }, (m) => { error.textContent = m; })) { broken.delete(p.id); box.close(); await refresh(); } };
+  const name = el("input", { id: "pr-name", value: p.name, maxLength: 100 }), dir = el("input", { id: "pr-dir", value: p.dir, spellcheck: false });
+  const browse = el("button", { type: "button", textContent: "Parcourir", on: async () => { try { const r = await call("pick"); if (r.dir) dir.value = r.dir; } catch (e) { error.textContent = e.message; } } });
+  box.replaceChildren(...[el("h2", { textContent: p.name }), p.missing && el("p", { className: "alert", textContent: "Le dossier de ce projet est introuvable. Indique où il se trouve maintenant." }),
+    el("label", { textContent: "Nom affiché", for: "pr-name" }), el("div", { className: "row" }, name, el("button", { type: "button", textContent: "Renommer", on: (e) => run(e.currentTarget, "renameProject", { name: name.value }) })),
+    el("label", { textContent: "Dossier", for: "pr-dir" }), el("div", { className: "row" }, dir, browse),
+    el("p", { className: "muted", textContent: "Si tu as déplacé le dossier, indique le nouveau. L'historique du projet est gardé." }),
+    error, el("div", { className: "row end" }, el("button", { type: "button", textContent: "Archiver", title: "Le projet sort de la liste. Rien n'est supprimé.", on: (e) => run(e.currentTarget, "archiveProject", {}) }),
+      el("button", { type: "button", textContent: "Utiliser ce dossier", on: (e) => run(e.currentTarget, "moveProject", { dir: dir.value }) }), el("button", { type: "button", textContent: "Fermer", on: () => box.close() }))].filter(Boolean));
+  box.showModal();
+}
+$("new").addEventListener("change", () => { $("new-box").hidden = !$("new").checked; });
+function openAdd() { $("new").checked = false; $("new-name").value = ""; $("new-box").hidden = true; $("dir").value = ""; $("add-error").textContent = ""; $("d-add").showModal(); }
 $("add").addEventListener("click", openAdd);
 $("pick").addEventListener("click", async (e) => {
   const b = e.currentTarget;
@@ -245,7 +303,7 @@ $("d-add").querySelector("form").addEventListener("submit", async (e) => {
   e.preventDefault();
   $("add-error").textContent = "";
   try {
-    const r = await call("addProject", { dir: $("dir").value });
+    const r = await ($("new").checked ? call("createProject", { parent: $("dir").value, name: $("new-name").value }) : call("addProject", { dir: $("dir").value }));
     current = r.project;
     localStorage.setItem("project", current);
     $("d-add").close();
@@ -260,9 +318,9 @@ $("composer").addEventListener("submit", async (e) => {
   const text = $("text").value;
   if (!text.trim() || $("send").disabled) return;
   $("feed").scrollTop = $("feed").scrollHeight;
-  if (await act($("send"), "ask", { text })) $("text").value = "";
+  if (await act($("send"), "ask", { text, files: message.fichiers() })) { $("text").value = ""; message.vider(); }
 });
-$("text").addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); $("composer").requestSubmit(); } });
+$("text").addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing && !e.defaultPrevented) { e.preventDefault(); $("composer").requestSubmit(); } });
 $("mode").addEventListener("change", () => act(null, "mode", { mode: $("mode").value }));
 $("pause").addEventListener("click", (e) => act(e.currentTarget, "pause", { paused: !view.paused }));
 for (const id of ["tool", "model"]) $(id).addEventListener("change", () => act(null, "setTool", { tool: $("tool").value, model: $("model").value }));

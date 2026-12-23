@@ -127,6 +127,7 @@ async function talk(m: LaunchContext & { exe: string }, pipe: string, session?: 
       if (e.is_error || e.subtype !== "success") { void finish("failed", text || `Claude Code s'est arrêté : ${e.subtype}`); return; }
       const json = m.role === "work" ? undefined : lastJson(text);
       if (m.role === "plan" && json?.taches) send({ t: "plan", plan: json });
+      else if (m.role === "plan" && typeof json?.name === "string" && json.args) send({ t: "intent", intent: json });
       if (m.role === "review") {
         if (typeof json?.ok !== "boolean") { void finish("failed", "Le vérificateur n'a pas donné d'avis clair"); return; }
         send({ t: "verdict", ok: json.ok, detail: json.detail });

@@ -1,0 +1,47 @@
+
+.relay-mesures {
+  overflow-wrap: anywhere;
+}
+
+.relay-mesures form,
+.relay-mesures-barres,
+.relay-mesures-barres label {
+  display: grid;
+  gap: 0.5rem;
+}
+
+.relay-mesures form {
+  justify-items: start;
+}
+
+.relay-mesures-barres {
+  width: min(100%, 30rem);
+}
+
+.relay-mesures progress {
+  width: 100%;
+}
+
+.relay-mesures input {
+  width: min(8rem, 100%);
+}
+
+.relay-mesures dl {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+  gap: 0.25rem 1rem;
+}
+
+.relay-mesures dd {
+  margin: 0;
+}
+
+@media (max-width: 28rem) {
+  .relay-mesures dl {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .relay-mesures dd {
+    margin-block-end: 0.5rem;
+  }
+}

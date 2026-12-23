@@ -229,6 +229,7 @@ async function run(m: Start) {
   if (account) await limits();
   const json = m.role === "work" ? undefined : lastJson(lastText);
   if (m.role === "plan" && (json?.taches || json?.questions)) send({ t: "plan", plan: json });
+  else if (m.role === "plan" && typeof json?.name === "string" && json.args) send({ t: "intent", intent: json });
   if (m.role === "review") {
     if (typeof json?.ok !== "boolean") throw new Error("Le vérificateur n'a pas donné d'avis clair");
     send({ t: "verdict", ok: json.ok, detail: json.detail });

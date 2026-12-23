@@ -5,8 +5,11 @@ import { fileURLToPath } from "node:url";
 import { Refused } from "./types.ts";
 import type { App } from "./app.ts";
 
+const SCREENS = ["equipe", "fichiers", "journal", "memoire", "mesures", "reglages", "terminal", "timeline"];
 const FILES: Record<string, [string, string]> = {
-  "/": ["index.html", "text/html"], "/app.js": ["app.js", "text/javascript"], "/pont.js": ["pont.js", "text/javascript"], "/plan.js": ["plan.js", "text/javascript"], "/style.css": ["style.css", "text/css"],
+  "/": ["index.html", "text/html"],
+  ...Object.fromEntries(["app", "pont", "plan", "panneaux", "points", "composer", "mentions", "terminal-ecran", ...SCREENS].map((n) => [`/${n}.js`, [`${n}.js`, "text/javascript"]])),
+  ...Object.fromEntries(["style", "panneaux", "mentions", ...SCREENS].map((n) => [`/${n}.css`, [`${n}.css`, "text/css"]])),
 };
 const MAX_BODY = 1_000_000;
 
@@ -68,11 +71,20 @@ export async function serve(app: App, extra: Extra, port = 0): Promise<{ url: st
       const name = url.pathname.replace("/api/", "");
       if (name === "pick") return reply(200, { dir: await extra.pickFolder() });
       if (name === "addProject") return reply(200, { project: app.addProject(a.dir) });
-      if (name === "removeProject") { await app.removeProject(String(a.project)); return reply(200, {}); }
+      if (name === "createProject") return reply(200, { project: app.createProject(a.parent, a.name) });
+      if (name === "archiveProject") { await app.archiveProject(String(a.project)); return reply(200, {}); }
+      if (name === "restoreProject") { app.restoreProject(String(a.project)); return reply(200, {}); }
+      if (name === "renameProject") { app.renameProject(String(a.project), String(a.name)); return reply(200, {}); }
+      if (name === "moveProject") { await app.moveProject(String(a.project), a.dir); return reply(200, {}); }
       if (name === "setTool") { app.setTool(String(a.tool), String(a.model)); return reply(200, {}); }
-      return reply(200, (await app.act(String(a.project), name, a)) ?? {});
+      if (name === "readPreferences") return reply(200, app.readPreferences(a.project || undefined));
+      if (name === "savePreferences") { app.savePreferences(a.valeur, a.projet); return reply(200, {}); }
+      // Une recherche s'arrête si la page n'attend plus la réponse.
+      const gone = new AbortController();
+      s.on("close", () => gone.abort());
+      return reply(200, (await app.act(String(a.project), name, a, gone.signal)) ?? {});
     } catch (e: any) {
-      if (s.headersSent) return s.end();
+      if (s.headersSent || s.destroyed) return s.end();
       reply(e instanceof Refused ? 409 : 500, { error: e.message ?? "Erreur" });
     }
   });

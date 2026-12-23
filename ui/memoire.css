@@ -1,0 +1,38 @@
+.memoire {
+  overflow-wrap: anywhere;
+}
+
+.memoire label {
+  display: grid;
+  gap: .25rem;
+  margin-block: .75rem;
+}
+
+.memoire :is(input, textarea, select) {
+  box-sizing: border-box;
+  width: 100%;
+}
+
+.memoire ul {
+  list-style: none;
+  padding: 0;
+}
+
+.memoire li {
+  border-block-end: 1px solid currentColor;
+  padding-block: .5rem;
+}
+
+.memoire li p {
+  white-space: pre-wrap;
+  margin-block: .35rem;
+}
+
+.memoire button + button {
+  margin-inline-start: .5rem;
+}
+
+.memoire-conflit {
+  border: 1px solid currentColor;
+  padding-inline: .75rem;
+}

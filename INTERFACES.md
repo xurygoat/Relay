@@ -1,6 +1,6 @@
 # Interfaces de relay-base
 
-Seul le fil « Développer le squelette de Relay » écrit dans ce dossier. Les autres travaillent dans une copie, puis donnent leurs fichiers et leurs tests. Version du 23 décembre 2026.
+Règles à suivre pour ajouter un module à Relay.
 
 ## Règles communes
 - Node 22.18+, TypeScript sans compilation : pas d'`enum`, pas de propriétés dans les constructeurs, imports en `.ts`. Aucune dépendance à l'exécution.
@@ -46,3 +46,15 @@ Fichiers : `src/codex.ts`, `src/codex-agent.ts`, `test/codex.test.ts`. Modèle �
 - Une demande par fichier. `sha256` est l'empreinte du contenu attendu : sans elle, une écriture coupée devient incertaine. Tout message inconnu, ou un `finished` sans accord, arrête l'agent.
 - Rôles `plan` et `review` : lecture seule. Une demande d'action y est une faute. Consignes : `systemPrompt(ctx)`, `userPrompt(ctx)` et `lastJson(texte)` dans `prompts.ts`.
 - `probeProtection()` renvoie `true` seulement si l'isolation a été réellement essayée.
+
+## Modules et onglets
+
+- Un écran est un module `ui/<nom>.js` avec `monter(boite, actions)`, branché dans `ui/panneaux.js`, et servi par la liste `SCREENS` de `src/server.ts`. Les noms de fonctions exportées ne changent pas.
+- Toutes les actions passent par `App.act`. Celles qui changent quelque chose appellent le moteur avec `USER`, sauf l'équipe et l'apparence, qui sont des fichiers de réglages.
+- Nouveaux événements : `workspace.restored`, `memory.proposed`, `memory.accepted`, `memory.refused`, `task.due`, `task.due_signalled`. Tout nouvel événement doit aussi être ajouté dans `state.ts` et `history.ts`.
+- Mémoire : un agent écrit une ligne « MEMOIRE fait : … » ou « MEMOIRE décision : … ». Le moteur la retire du message et la propose à X, trois au plus par lancement.
+- La mission d'un rôle et la mémoire vont dans la consigne (`briefing`, ou `notes` pour Atlas). Elles ne changent aucun droit.
+- Tant qu'une restauration coupée n'est pas finie, la tâche ne peut être ni lancée, ni vérifiée, ni approuvée. Un fichier hors du périmètre bloque aussi l'approbation.
+- Terminal : le serveur annonce seulement qu'il y a du nouveau, la page lit la suite avec `terminalRead`. La sortie n'entre jamais dans le journal.
+- Action proposée par Atlas : message `intent` de l'agent, contrôlé par `commands.ts`. La carte reste côté serveur, la page n'envoie que son numéro, et elle périme dès que l'état change. Ajouter une action au catalogue augmente la consigne d'Atlas (2 500 caractères au plus).
+- `chat.message` peut contenir `to` (rôle nommé) et `files` (chemin et empreinte, jamais le contenu). `project.relocated` : X a indiqué le nouveau dossier.

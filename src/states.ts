@@ -12,7 +12,7 @@ const NEXT: Record<TaskState, TaskState[]> = {
   paused: ["running", "ready", "cancelled"],
   interrupted: ["running", "ready", "cancelled"],
   uncertain: ["interrupted", "cancelled"],
-  failed: ["running", "ready", "cancelled"],
+  failed: ["running", "ready", "to_verify", "cancelled"],
   cancelled: [],
 };
 

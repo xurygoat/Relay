@@ -58,6 +58,7 @@ async function run(m: LaunchContext & { scenario: Scenario }) {
   }
   if (s.tokens !== undefined) send({ t: "usage", tokens: s.tokens });
   if (s.plan) send({ t: "plan", plan: s.plan });
+  if (s.intent) send({ t: "intent", intent: s.intent });
   if (s.verdict) send({ t: "verdict", ...s.verdict });
   if (s.end === "exit") process.exit(1);
   send({ t: s.end ?? "done", detail: s.end === "failed" ? "Échec simulé" : "J'ai terminé" });

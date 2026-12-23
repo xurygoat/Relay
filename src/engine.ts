@@ -16,12 +16,21 @@ import { canMove, LAUNCHABLE } from "./states.ts";
 import { missingFields } from "./contract.ts";
 import { decide } from "./permissions.ts";
 import { inScope } from "./paths.ts";
-import { changedFiles, fileHash, fingerprint, prepareWorkspace, snapshot, type Snapshot } from "./workspace.ts";
+import { changedFiles, fileHash, fingerprint, listPoints, prepareWorkspace, restorePoint, savePoint, snapshot, type Snapshot } from "./git-workspace.ts";
+import { prepareWorkspace as copyProject } from "./workspace.ts";
+import { conflicts } from "./git-diff.ts";
+import { Memoire, forPrompt, proposer, type ResultatMemoire, type SaisieMemoire } from "./memory.ts";
+import { measures, type groupComputer, type ProcessRoot } from "./measures.ts";
+import { proposeDue, timeline } from "./timeline.ts";
 import { applyFiles, checkTargets, filesDiff, undoFiles, type FileDiff } from "./project.ts";
 import { editPlan, toContracts, withoutTask, type PlannedTask, type TaskChange } from "./plan.ts";
 import { briefing, problems } from "./briefing.ts";
 import { heldBy, nextLaunches, report, situation, type Launch } from "./follow.ts";
 import { cleanEnv, isAlive, killTree } from "./process.ts";
+import type { Job } from "./job.ts";
+import { checkCopy, dropCheckCopy, launcher } from "./checks.ts";
+import { runCheck } from "./check-runner.ts";
+import { evidenceView, type CommandProof } from "./evidence.ts";
 import type { Adapter, LaunchContext, ToolInfo } from "./adapter.ts";
 
 export const USER: Actor = { kind: "user", name: "X" };
@@ -29,20 +38,31 @@ export const ATLAS: Actor = { kind: "atlas", name: "Atlas" };
 const ENGINE: Actor = { kind: "engine", name: "Relay" };
 const MAX_PARALLEL = 2;
 const MAX_LINE = 1_000_000;
+const MAX_MEMORY = 3;
 const BAD_PLAN = "Plan inutilisable. ";
+
+/** États où X peut confier la tâche à quelqu'un d'autre. */
+export const REASSIGNABLE: TaskState[] = ["draft", "ready", "paused", "interrupted", "failed"];
 
 interface Live {
   child: ChildProcess;
+  /** Heures juste avant et juste après le lancement, pour reconnaître le programme dans les mesures. */
+  root?: ProcessRoot;
+  remembered: number;
   t0: number;
   stopping: boolean;
   /** Temps passé à attendre X, retiré du temps de travail. */
   waitedMs: number;
   waitingSince?: number;
   plan?: unknown;
+  intent?: unknown;
   /** Fin annoncée par l'agent, appliquée quand son programme est fermé. */
   result?: { outcome: "done" | "failed" | "protocol" | "stopped"; detail: string };
   verdict?: { ok: boolean; detail: string };
   finished: Promise<void>;
+  /** Groupe qui contient l'agent et tout ce qu'il lance. */
+  group?: Promise<Job>;
+  halted?: Promise<void>;
 }
 
 export interface Options {
@@ -52,7 +72,22 @@ export interface Options {
   onEvent?: (e: EventRecord) => void;
   /** Texte en direct, pas encore enregistré. */
   onDelta?: (runId: string, text: string) => void;
+  /** Place un agent dans un groupe fermé avec Relay. Sans cela, l'arrêt reste approximatif. */
+  attach?: (pid: number, startedAt: number) => Promise<Job>;
+  /** Mission choisie par X pour un rôle de l'équipe, relue à chaque lancement. */
+  mission?: (name: string) => string | undefined;
+  /** Confie une tâche du plan au rôle que X a nommé dans sa demande. */
+  assign?: (name: string, contract: Contract) => Contract;
+  /** Action proposée par Atlas. Elle ne fait rien sans un clic de X. */
+  onIntent?: (raw: unknown) => void;
+  /** Des tests du projet sont finis : la suite peut partir. */
+  onChecks?: () => void;
+  /** X a indiqué où se trouve maintenant un dossier déplacé. */
+  movedFrom?: string;
 }
+
+/** Ce que X ajoute à une demande. */
+export interface Asked { to?: string; files?: { path: string; sha256: string }[]; targets?: string }
 
 /** Seule autorité sur l'état. L'interface, Atlas et les agents passent tous par ces méthodes. */
 export class Engine {
@@ -64,6 +99,8 @@ export class Engine {
   private live = new Map<string, Live>();
   private launching = new Set<string>();
   private closing = false;
+  /** Tests du projet en cours, par tâche. */
+  private checking = new Map<string, { abort: AbortController; finished: Promise<void> }>();
 
   private constructor(opt: Options) {
     this.opt = opt;
@@ -83,6 +120,7 @@ export class Engine {
       const old = engine.journal.open();
       for (const e of old) { apply(engine.state, e); engine.events.push(e); }
       if (old.length === 0) engine.record("project.opened", USER, { projectDir });
+      else if (engine.state.projectDir !== projectDir && engine.state.projectDir === opt.movedFrom) engine.record("project.relocated", USER, { from: opt.movedFrom, projectDir });
       else if (engine.state.projectDir !== projectDir) throw new Error("Ce dossier de données appartient à un autre projet");
       if (old.length > 0) await engine.recover();
       return engine;
@@ -96,7 +134,8 @@ export class Engine {
   /** Fermeture normale : arrête les agents et classe leur travail avant de partir. */
   async close() {
     this.closing = true;
-    for (const l of [...this.live.values()]) { l.stopping = true; killTree(l.child); await l.finished; }
+    for (const c of [...this.checking.values()]) { c.abort.abort(); await c.finished; }
+    for (const l of [...this.live.values()]) { l.stopping = true; void this.halt(l); await l.finished; }
     this.journal.close();
     await this.unlock();
   }
@@ -109,7 +148,7 @@ export class Engine {
   setPaused(actor: Actor, paused: boolean) { this.userOnly(actor); this.record("settings.pause", actor, { paused }); }
   setCap(actor: Actor, cap: State["cap"]) {
     this.userOnly(actor);
-    if (![cap.launches, cap.workMs].every((n) => Number.isFinite(n) && n >= 0)) throw new Refused("incomplete", TEXTS.incomplete);
+    if (!Number.isSafeInteger(cap.launches) || ![cap.launches, cap.workMs].every((n) => Number.isFinite(n) && n >= 0)) throw new Refused("incomplete", TEXTS.incomplete);
     this.record("settings.cap", actor, { cap });
   }
 
@@ -134,6 +173,13 @@ export class Engine {
     };
   }
 
+  /** Détail pour l'écran Mesures. « computer » vient de Windows, s'il a répondu. */
+  measures(computer: ReturnType<typeof groupComputer> | null = null) {
+    return measures(this.state, new Date(), { workMsByRun: new Map([...this.live].map(([id, l]) => [id, this.workMs(l)])), computer });
+  }
+
+  agentRoots(): ProcessRoot[] { return [...this.live.values()].flatMap((l) => l.root ?? []); }
+
   private workMs(l: Live) {
     const now = performance.now();
     return now - l.t0 - l.waitedMs - (l.waitingSince !== undefined ? now - l.waitingSince : 0);
@@ -145,7 +191,7 @@ export class Engine {
   private atlasTools: ToolInfo[] = [];
 
   /** X écrit à Atlas. Il lit une copie du projet, sans les secrets, et répond ou propose un plan. */
-  async askAtlas(actor: Actor, text: string, agent: AgentRef, tools: ToolInfo[] = []): Promise<string> {
+  async askAtlas(actor: Actor, text: string, agent: AgentRef, tools: ToolInfo[] = [], asked: Asked = {}): Promise<string> {
     this.userOnly(actor);
     if (text.trim() === "") throw this.refuse("incomplete");
     const code = this.atlasRefusal(agent);
@@ -153,21 +199,35 @@ export class Engine {
     this.atlasTools = tools;
     const dir = this.workspace("ATLAS");
     fs.rmSync(dir, { recursive: true, force: true });
-    prepareWorkspace(this.opt.projectDir, dir);
+    // Cette copie est refaite à chaque question : pas besoin de points de retour.
+    copyProject(this.opt.projectDir, dir);
     const open = this.state.plans.find((p) => !p.decided);
     const problem = this.planProblem();
     // Une conversation appartient à un outil. En changeant d'outil, Atlas repart avec les derniers messages.
     const session = this.state.atlasSession?.tool === agent.tool ? this.state.atlasSession.id : undefined;
     const past = this.recentChat();
-    this.record("chat.message", actor, { text });
+    const { to, files = [], targets } = asked;
+    this.record("chat.message", actor, { text, ...(to ? { to } : {}), ...(files.length ? { files } : {}) });
     const ctx: LaunchContext = {
-      taskId: "", role: "plan", agent, workspace: dir, comments: [], done: [], request: text, tools,
+      taskId: "", role: "plan", agent, workspace: dir, comments: [], done: [], 
+      request: [text, to && `(Note de Relay : X s'adresse à ${to}. Relay lui confiera les tâches de ton plan.)`,
+        files.length && `(Note de Relay : X joint ces fichiers du projet, lis-les : ${files.map((f) => f.path).join(", ")})`].filter(Boolean).join("\n\n"), tools,
+      ...(targets ? { targets } : {}),
       ...(open ? { openPlan: this.planTasks(open.id) } : {}),
       ...(problem ? { planProblem: problem } : {}),
       ...(Object.values(this.state.tasks).some((t) => t.acceptedVersion > 0) ? { situation: situation(this.state, this.followed()) } : {}),
       ...(session ? { session } : past.length ? { history: past } : {}),
     };
+    const notes = this.notes(agent.name);
+    if (notes) ctx.notes = notes;
     return this.start(actor, ctx, this.opt.adapters[agent.tool]!, 0, false);
+  }
+
+  /** Mission et mémoire du projet, ajoutées à la demande. Elles ne changent aucun droit. */
+  private notes(agent: string): string {
+    let memory = "";
+    try { memory = forPrompt(this.memory().lire().entrees, 2000); } catch { /* mémoire illisible : l'agent travaille sans elle */ }
+    return [this.opt.mission?.(agent), memory].filter(Boolean).join("\n\n");
   }
 
   private recentChat(): string[] {
@@ -186,12 +246,14 @@ export class Engine {
   /** Le plan d'Atlas devient des tâches en brouillon. Rien n'est lancé. */
   private receivePlan(run: Run, plan: unknown) {
     const made = toContracts(plan, run.agent, Object.keys(this.state.tasks).length, this.atlasTools);
+    const said = this.events.findLast((e) => e.type === "chat.message" && e.actor.kind === "user")?.data;
     for (const t of made.tasks) {
+      if (said?.to && this.opt.assign) t.contract = this.opt.assign(said.to, t.contract);
       const bad = missingFields(t.contract);
       if (bad.length > 0) throw new Refused("incomplete", `${TEXTS.incomplete} : ${bad.join(", ")}`);
     }
     for (const p of this.state.plans) if (!p.decided) this.dropPlan(ATLAS, p.id, TEXTS.plan_replaced);
-    const request = this.events.findLast((e) => e.type === "chat.message" && e.actor.kind === "user")?.data.text ?? "";
+    const request = said?.text ?? "";
     this.record("plan.proposed", ATLAS, { planId: randomUUID(), runId: run.id, request, summary: made.summary, tasks: made.tasks, reason: TEXTS.created });
   }
 
@@ -267,6 +329,16 @@ export class Engine {
     this.acceptContract(actor, taskId, version);
   }
 
+  /** X confie la tâche à un autre rôle. La copie et ce qui est déjà fait restent. */
+  reassign(actor: Actor, taskId: string, contract: Contract) {
+    this.userOnly(actor);
+    const t = this.task(taskId);
+    if (t.activeRun || this.launching.has(taskId) || !REASSIGNABLE.includes(t.state)) throw this.refuse("bad_state");
+    const version = this.proposeContract(actor, taskId, contract);
+    // Un brouillon attend encore l'accord de X sur son plan.
+    if (t.state !== "draft") this.acceptContract(actor, taskId, version);
+  }
+
   /** Fichiers que l'agent voulait modifier hors du périmètre, pendant son dernier lancement. */
   outsideWishes(taskId: string): string[] {
     const run = Object.values(this.state.runs).filter((r) => r.taskId === taskId && r.role === "work").at(-1);
@@ -300,6 +372,7 @@ export class Engine {
     this.userOnly(actor);
     const t = this.task(taskId);
     if (version !== t.contracts.length) throw this.refuse("not_accepted");
+    if (this.checking.has(taskId)) throw this.refuse("checking");
     if (t.activeRun || this.launching.has(taskId) || !canMove(t.state, "ready")) throw this.refuse("bad_state");
     this.record("contract.accepted", actor, { taskId, version }, { taskId, to: "ready", reason: TEXTS.accepted });
   }
@@ -344,6 +417,8 @@ export class Engine {
         role, contract, comments: t.comments, problems: problems(t, role, this.lastWork(taskId)), started: past.length > 0,
         ...(goal ? { goal } : {}), ...(ctx.handoffs ? { handoffs: ctx.handoffs } : {}), ...(ctx.diff !== undefined ? { diff: ctx.diff } : {}),
       });
+      const notes = this.notes(agent.name);
+      if (notes) ctx.briefing += `\n\n${notes}`;
       return this.start(actor, ctx, adapter, t.acceptedVersion, safe);
     } finally {
       this.launching.delete(taskId);
@@ -378,7 +453,7 @@ export class Engine {
     }
   }
 
-  private followed() { return { launching: this.launching, needsReview: (t: Task) => this.needsReview(t) }; }
+  private followed() { return { launching: new Set([...this.launching, ...this.checking.keys()]), needsReview: (t: Task) => this.needsReview(t), needsChecks: (t: Task) => this.pendingChecks(t).length > 0 }; }
 
   private lastWork(taskId: string) {
     const run = Object.values(this.state.runs).filter((r) => r.taskId === taskId && r.role === "work").at(-1);
@@ -391,6 +466,8 @@ export class Engine {
     if (this.state.paused) return "engine_paused";
     if (actor.kind !== "user" && this.state.mode === "manual") return "manual_launch";
     if (t.activeRun || (!mine && this.launching.has(t.id))) return "already_running";
+    if (this.checking.has(t.id)) return "checking";
+    if (this.restoring(t.id)) return "restoring";
     if (role === "work" ? !LAUNCHABLE.includes(t.state) : !(t.state === "to_verify" && this.needsReview(t))) return "bad_state";
     if (t.acceptedVersion === 0 || t.acceptedVersion !== t.contracts.length) return "not_accepted";
     const c = this.contract(t);
@@ -413,12 +490,13 @@ export class Engine {
       { runId, taskId, role, agent, contractVersion, protectionVerified: safe },
       role === "work" ? { taskId, to: "running", reason: TEXTS.launched } : undefined);
 
+    const born = Date.now();
     const child = spawn(command.file, command.args, {
       cwd: dir, env: { ...cleanEnv(), ...adapter.env }, stdio: ["pipe", "pipe", "ignore"],
       windowsHide: true, detached: process.platform !== "win32",
     });
     let finish!: () => void;
-    const live: Live = { child, t0: performance.now(), stopping: false, waitedMs: 0, finished: new Promise((r) => { finish = r; }) };
+    const live: Live = { child, t0: performance.now(), stopping: false, waitedMs: 0, remembered: 0, finished: new Promise((r) => { finish = r; }) };
     this.live.set(runId, live);
 
     const out = createInterface({ input: child.stdout! });
@@ -428,7 +506,7 @@ export class Engine {
         this.onLine(runId, live, line);
       } catch (e) {
         // Sans journal, plus rien ne doit être autorisé.
-        killTree(child);
+        void this.halt(live);
         throw e;
       }
     });
@@ -437,15 +515,29 @@ export class Engine {
     const end = () => {
       if (ended) return;
       ended = true;
-      this.live.delete(runId);
-      try { this.finishRun(runId, live); } finally { finish(); }
+      const close = () => {
+        this.live.delete(runId);
+        try { this.finishRun(runId, live); } finally { finish(); }
+      };
+      // L'agent est parti, mais un programme qu'il a lancé peut rester : attendre que le groupe soit vide.
+      if (live.group) void this.halt(live).then(close); else close();
     };
     child.on("error", end);
     child.on("close", end);
 
     if (child.pid) {
+      live.root = { pid: child.pid, createdFrom: born, createdThrough: Date.now() };
       this.record("run.spawned", ENGINE, { runId, taskId, pid: child.pid });
-      this.send(live, { t: "start", ...ctx, ...extra });
+      const begin = () => this.send(live, { t: "start", ...ctx, ...extra });
+      if (!this.opt.attach) begin();
+      else {
+        // L'agent attend « start » : il ne peut rien lancer avant d'être dans son groupe.
+        live.group = this.opt.attach(child.pid, born);
+        live.group.then(() => { if (!live.halted) begin(); }, (e) => {
+          live.result ??= { outcome: "failed", detail: `Relay n'a pas pu garantir la fermeture de l'agent, il ne l'a donc pas lancé. ${e.message}` };
+          void this.halt(live);
+        });
+      }
     }
     return runId;
   }
@@ -458,16 +550,18 @@ export class Engine {
     const me: Actor = { kind: "agent", name: run.agent.name };
     const violation = (detail: string) => {
       live.result = { outcome: "protocol", detail };
-      killTree(live.child);
+      void this.halt(live);
     };
     let m: any;
     try { m = line.length > MAX_LINE ? null : JSON.parse(line); } catch { m = null; }
     if (!m || typeof m !== "object") return violation("ligne illisible");
 
     switch (m.t) {
-      case "message":
-        this.record("agent.message", me, { runId, taskId, text: String(m.text).slice(0, 20_000) });
+      case "message": {
+        const text = run.role === "review" ? String(m.text) : this.takeMemory(run, live, String(m.text), me);
+        if (text) this.record("agent.message", me, { runId, taskId, text: text.slice(0, 20_000) });
         return;
+      }
       case "delta": this.opt.onDelta?.(runId, String(m.text)); return;
       case "activity":
         this.record("agent.activity", me, { runId, taskId, text: String(m.text).slice(0, 500) });
@@ -491,6 +585,10 @@ export class Engine {
       case "plan":
         if (run.role !== "plan") return violation("plan hors rôle");
         live.plan = m.plan;
+        return;
+      case "intent":
+        if (run.role !== "plan") return violation("action hors rôle");
+        live.intent = m.intent;
         return;
       case "request": {
         if (run.role === "plan") return violation("Atlas ne peut pas agir");
@@ -525,11 +623,24 @@ export class Engine {
       case "done":
       case "failed":
         live.result = { outcome: m.t, detail: String(m.detail ?? "").slice(0, 10_000) };
-        killTree(live.child);
+        void this.halt(live);
         return;
       default:
         return violation("message inconnu");
     }
+  }
+
+  /** Retire du message les lignes « MEMOIRE … » et les propose à X. Rien n'est retenu sans son accord. */
+  private takeMemory(run: Run, live: Live, text: string, me: Actor): string {
+    return text.replace(/^[ \t]*M[EÉ]MOIRE[ \t]+(décision|fait)[ \t]*:[ \t]*(\S.*)$/gimu, (_line, type: string, texte: string) => {
+      const same = (e: { texte: string }) => e.texte === texte.trim();
+      if (live.remembered < MAX_MEMORY && !this.state.memory.some(same)) {
+        live.remembered++;
+        const entry = proposer(run.agent.name, run.taskId || "plan", { type: type.toLowerCase() as SaisieMemoire["type"], texte: texte.trim().slice(0, 500) });
+        this.record("memory.proposed", me, { runId: run.id, taskId: run.taskId, entry });
+      }
+      return "";
+    }).trim();
   }
 
   private onRequest(run: Run, live: Live, actionId: string, request: ActionRequest, me: Actor) {
@@ -554,6 +665,9 @@ export class Engine {
     this.record("action.started", ENGINE, { runId: a.runId, taskId: a.taskId, actionId: a.id, before });
     this.send(live, { t: "answer", id: this.localId(a.id), allow: true });
   }
+
+  /** Un agent travaille, ou va commencer. */
+  busy() { return this.live.size > 0 || this.launching.size > 0; }
 
   pending(): Action[] { return Object.values(this.state.actions).filter((a) => a.status === "waiting"); }
 
@@ -587,7 +701,7 @@ export class Engine {
     const live = runId ? this.live.get(runId) : undefined;
     if (!runId || !live) throw this.refuse("bad_state");
     live.stopping = true;
-    if (opts.force) killTree(live.child);
+    if (opts.force) void this.halt(live);
     else this.stopIfSafe(runId, live);
     await live.finished;
   }
@@ -595,7 +709,19 @@ export class Engine {
   private stopIfSafe(runId: string, live: Live) {
     if (!live.stopping || live.result || this.openActions(runId).length > 0) return;
     live.result = { outcome: "stopped", detail: "" };
-    killTree(live.child);
+    void this.halt(live);
+  }
+
+  /** Ferme l'agent et tout ce qu'il a lancé. Avec un groupe, l'arrêt est confirmé par le système. */
+  private halt(live: Live): Promise<void> {
+    return live.halted ??= (async () => {
+      if (!live.group) return killTree(live.child);
+      try { await (await live.group).kill(); } catch {
+        killTree(live.child);
+        // Un programme oublié pourrait encore écrire : le résultat ne doit pas être proposé à X.
+        if (live.result?.outcome === "done") live.result = { outcome: "failed", detail: "L'arrêt de tous les programmes de l'agent n'est pas confirmé" };
+      }
+    })();
   }
 
   stopAtlas(actor: Actor) {
@@ -626,9 +752,11 @@ export class Engine {
         }
       }
       this.record("run.ended", ENGINE, { runId, taskId: "", outcome, detail, workMs, workMsIsMinimum: false });
+      if (outcome === "done" && live.intent !== undefined && live.plan === undefined) this.opt.onIntent?.(live.intent);
       return;
     }
     this.settleRun(run, outcome, { workMs, workMsIsMinimum: false, alive: false, detail: live.result?.detail ?? "", verdict: live.verdict });
+    if (run.role === "work") this.autoPoint(run);
     if (run.role === "work" && this.task(run.taskId).state === "to_verify") this.verify(run.taskId);
   }
 
@@ -704,6 +832,12 @@ export class Engine {
       this.settleRun(run, "crash", { workMs, workMsIsMinimum: true, alive: alive(run), detail: "" });
     }
     this.record("engine.recovered", ENGINE, { runs: lost.map((r) => r.id), repaired: this.journal.repaired });
+    for (const t of Object.values(this.state.tasks)) if (t.checking) {
+      this.record("check.ended", ENGINE, { taskId: t.id, checkId: t.checking, ok: null, code: null, detail: "Test interrompu : Relay s'est arrêté pendant ce test" });
+    }
+    const left = path.join(this.opt.dataDir, "essais");
+    // Un ancien test encore ouvert peut retenir sa copie : elle sera retirée au prochain démarrage.
+    if (fs.existsSync(left)) for (const d of fs.readdirSync(left)) try { dropCheckCopy(path.join(left, d)); } catch { /* sans effet sur le travail */ }
     // Travail fini mais pas vérifié : seule la vérification est relancée.
     for (const t of Object.values(this.state.tasks)) if (t.state === "to_verify") this.verify(t.id);
   }
@@ -733,12 +867,16 @@ export class Engine {
   verify(taskId: string) {
     const t = this.task(taskId);
     if (t.state !== "to_verify" || t.activeRun) throw this.refuse("bad_state");
+    if (this.checking.has(taskId)) throw this.refuse("checking");
+    if (this.restoring(taskId)) throw this.refuse("restoring");
     const dir = this.workspace(taskId);
     const snap = snapshot(dir);
     let ok = true;
-    for (const p of this.contract(t).proofs) {
+    for (const [i, p] of this.contract(t).proofs.entries()) {
+      // Un test exécute du code : il attend toujours l'accord de X.
+      if (p.kind === "command") continue;
       if (p.kind === "manual") {
-        this.addEvidence(taskId, ENGINE.name, "check", null, p.description, t.acceptedVersion, snap);
+        this.addEvidence(taskId, ENGINE.name, "check", null, p.description, t.acceptedVersion, snap, { proofIndex: i });
         continue;
       }
       let found = false;
@@ -746,10 +884,103 @@ export class Engine {
       const key = Object.keys(snap).find((k) => k === p.path.replaceAll("\\", "/").replace(/^\.\//, ""));
       if (key && !snap[key]!.startsWith("lien:")) found = fs.readFileSync(path.join(dir, key), "utf8").includes(p.text);
       ok &&= found;
-      this.addEvidence(taskId, ENGINE.name, "check", found, `${p.path} contient « ${p.text} »`, t.acceptedVersion, snap);
+      this.addEvidence(taskId, ENGINE.name, "check", found, `${p.path} contient « ${p.text} »`, t.acceptedVersion, snap, { proofIndex: i });
     }
     if (!ok) this.record("task.changed", ENGINE, { taskId }, { taskId, to: "failed", reason: TEXTS.check_failed });
     else this.conclude(taskId);
+  }
+
+  /** Tests du contrat qui n'ont pas encore réussi sur cette version, et que X n'a pas écartés. */
+  pendingChecks(t: Task): { index: number; proof: CommandProof }[] {
+    if (!t.acceptedVersion || !["to_verify", "failed"].includes(t.state)) return [];
+    const all = this.contract(t).proofs.flatMap((proof, index) => proof.kind === "command" ? [{ index, proof }] : []);
+    if (!all.length) return [];
+    const fresh = this.freshEvidence(t);
+    const last = (i: number) => fresh.findLast((e) => e.kind === "check" && e.proofIndex === i);
+    // Après un échec, seul un test raté peut être refait ou écarté : sinon c'est l'agent qui doit reprendre.
+    if (t.state === "failed" && !all.some((c) => last(c.index)?.ok === false)) return [];
+    return all.filter((c) => !last(c.index)?.ok && !last(c.index)?.skipped);
+  }
+
+  isChecking(taskId: string) { return this.checking.has(taskId); }
+  async checksSettled(taskId: string) { await this.checking.get(taskId)?.finished; }
+
+  /** X accepte ce lancement précis : la protection de ces programmes n'est pas vérifiée. Rend la main tout de suite. */
+  runChecks(actor: Actor, taskId: string) {
+    const { t, checks } = this.checkable(actor, taskId);
+    if (this.state.paused || this.closing) throw this.refuse("engine_paused");
+    if (this.contract(t).protection === "isolated") throw this.refuse("protection");
+    if (t.state === "failed") this.record("task.changed", actor, { taskId }, { taskId, to: "to_verify", reason: TEXTS.checks_again });
+    const abort = new AbortController();
+    // Le premier test part après l'enregistrement ci-dessous.
+    const finished = Promise.resolve().then(() => this.doChecks(t, checks, abort.signal)).catch((e) => console.error(e));
+    this.checking.set(taskId, { abort, finished });
+  }
+
+  /** X décide sans ces tests. Ils restent affichés « non testé ». */
+  skipChecks(actor: Actor, taskId: string) {
+    const { t, checks } = this.checkable(actor, taskId);
+    const snap = snapshot(this.workspace(taskId));
+    for (const { index, proof } of checks) {
+      this.addEvidence(taskId, USER.name, "check", null, `${proof.label} : tu as choisi de continuer sans ce test`, t.acceptedVersion, snap, { proofIndex: index, skipped: true });
+    }
+    if (t.state === "failed") this.record("task.changed", actor, { taskId }, { taskId, to: "to_verify", reason: TEXTS.checks_again });
+    this.conclude(taskId);
+  }
+
+  async stopChecks(actor: Actor, taskId: string) {
+    this.userOnly(actor);
+    const c = this.checking.get(taskId);
+    c?.abort.abort();
+    await c?.finished;
+  }
+
+  private checkable(actor: Actor, taskId: string) {
+    this.userOnly(actor);
+    const t = this.task(taskId);
+    if (this.checking.has(taskId)) throw this.refuse("checking");
+    if (t.activeRun || this.launching.has(taskId)) throw this.refuse("already_running");
+    if (this.restoring(taskId)) throw this.refuse("restoring");
+    const checks = this.pendingChecks(t);
+    if (!checks.length) throw this.refuse("bad_state");
+    return { t, checks };
+  }
+
+  private async doChecks(t: Task, checks: { index: number; proof: CommandProof }[], signal: AbortSignal) {
+    const taskId = t.id, dir = this.workspace(taskId);
+    let failed = false;
+    try {
+      for (const { index, proof } of checks) {
+        if (signal.aborted) break;
+        const checkId = randomUUID(), copy = path.join(this.opt.dataDir, "essais", checkId);
+        const { label } = proof, snap = snapshot(dir);
+        this.record("check.started", USER, { taskId, checkId, index, label, contractVersion: t.acceptedVersion });
+        let r: { ok: boolean | null; code: number | null; durationMs: number; output: string; detail: string };
+        try {
+          checkCopy(dir, this.opt.projectDir, copy);
+          r = await runCheck(proof, { workspace: copy, launch: launcher(this.opt.attach), signal, disposable: true });
+          if (fingerprint(snapshot(dir)) !== fingerprint(snap)) r = { ...r, ok: null, detail: "La copie de la tâche a changé pendant ce test, son résultat ne compte pas." };
+        } catch (e: any) {
+          r = { ok: null, code: null, durationMs: 0, output: "", detail: `Ce test n'a pas pu être lancé : ${e.message}` };
+        }
+        try { dropCheckCopy(copy); } catch { /* retirée au prochain démarrage */ }
+        const output = r.output.trim().slice(-4000);
+        this.record("check.ended", ENGINE, { taskId, checkId, index, label, ok: r.ok, code: r.code, durationMs: r.durationMs, detail: r.detail, output });
+        this.addEvidence(taskId, ENGINE.name, "check", r.ok, `${label} : ${r.detail}${r.ok === false && output ? `\n${output.slice(-1500)}` : ""}`, t.acceptedVersion, snap, { proofIndex: index });
+        failed ||= r.ok === false;
+      }
+    } finally {
+      this.checking.delete(taskId);
+    }
+    if (failed) this.record("task.changed", ENGINE, { taskId }, { taskId, to: "failed", reason: TEXTS.check_failed });
+    else this.conclude(taskId);
+    this.opt.onChecks?.();
+  }
+
+  /** Chaque preuve du contrat, avec son dernier résultat. */
+  proofs(taskId: string) {
+    const t = this.task(taskId), dir = this.workspace(taskId);
+    return evidenceView(t, fs.existsSync(dir) ? fingerprint(snapshot(dir)) : "");
   }
 
   isStale(t: Task, e: Evidence): boolean {
@@ -760,6 +991,7 @@ export class Engine {
     this.userOnly(actor);
     const t = this.task(taskId);
     if (t.state !== "awaiting_approval") throw this.refuse("bad_state");
+    if (this.restoring(taskId)) throw this.refuse("restoring");
     const fresh = this.freshEvidence(t);
     if (!this.enough(t, fresh)) {
       this.record("task.changed", ENGINE, { taskId }, { taskId, to: "to_verify", reason: TEXTS.stale });
@@ -767,6 +999,9 @@ export class Engine {
     }
     // X accepte : les fichiers vont dans le projet. Tout est contrôlé avant la première écriture.
     const files = this.changes(taskId);
+    // Un point de retour peut ramener un fichier écrit hors du périmètre.
+    const outside = this.outside(taskId);
+    if (outside.length) throw new Refused("scope_broken", `${TEXTS.scope_broken} : ${outside.join(", ")}`);
     const problem = checkTargets(this.opt.projectDir, files);
     if (problem) throw new Refused(problem.code, `${TEXTS[problem.code]} : ${problem.paths.join(", ")}`);
     this.record("apply.started", actor, { taskId, files });
@@ -794,6 +1029,7 @@ export class Engine {
   restart(actor: Actor, taskId: string) {
     this.userOnly(actor);
     const t = this.task(taskId);
+    if (this.checking.has(taskId)) throw this.refuse("checking");
     if (t.activeRun || this.launching.has(taskId) || t.acceptedVersion === 0 || t.state === "ready" || !canMove(t.state, "ready")) throw this.refuse("bad_state");
     if (t.applied && !t.applied.done && t.applied.files.some((f) => fileHash(path.join(this.opt.projectDir, f.path)) !== f.before)) {
       throw new Refused("bad_state", "Une écriture dans le projet n'est pas finie : approuve encore pour la terminer.");
@@ -801,6 +1037,106 @@ export class Engine {
     const dir = this.workspace(taskId);
     if (fs.existsSync(dir)) fs.renameSync(dir, `${dir}.ancienne-${Date.now()}`);
     this.record("workspace.reset", actor, { taskId }, { taskId, to: "ready", reason: TEXTS.restarted });
+  }
+
+  // --- Points de retour -----------------------------------------------------
+
+  /** Une restauration coupée doit être terminée avant tout autre travail dans la copie. */
+  private restoring(taskId: string) { return fs.existsSync(this.workspace(taskId) + ".relay-git/restauration.json"); }
+  private outside(taskId: string) { const { scope } = this.contract(this.task(taskId)); return this.changes(taskId).map((f) => f.path).filter((p) => !inScope(p, scope)); }
+
+  /** Sans appeler Git : la page le demande souvent. */
+  hasPoints(taskId: string) { const db = this.workspace(taskId) + ".relay-git"; return fs.existsSync(path.join(db, "relay-workspace")) && !fs.existsSync(path.join(db, "sans-git")); }
+
+  /** Du plus ancien au plus récent. */
+  points(taskId: string) { this.task(taskId); return { points: listPoints(this.workspace(taskId)), restoring: this.restoring(taskId) }; }
+
+  savePoint(actor: Actor, taskId: string, message: string) {
+    this.userOnly(actor);
+    this.quiet(taskId);
+    savePoint(this.workspace(taskId), message.replace(/\s+/g, " ").trim().slice(0, 200) || "Point de X");
+  }
+
+  /** Remet la copie comme à ce point, puis refait les vérifications. Le projet de X n'est pas touché. */
+  restorePoint(actor: Actor, taskId: string, id: string) {
+    this.userOnly(actor);
+    const t = this.quiet(taskId);
+    restorePoint(this.workspace(taskId), id);
+    const to: TaskState | undefined = t.state === "awaiting_approval" ? "to_verify" : t.state === "blocked" && !this.outside(taskId).length ? "ready" : undefined;
+    this.record("workspace.restored", actor, { taskId, point: id }, to && { taskId, to, reason: TEXTS.restored });
+    if (t.state === "to_verify") this.verify(taskId);
+  }
+
+  private quiet(taskId: string): Task {
+    const t = this.task(taskId);
+    if (this.checking.has(taskId)) throw this.refuse("checking");
+    if (t.activeRun || this.launching.has(taskId) || t.applied || ["draft", "uncertain", "validated", "cancelled"].includes(t.state)) throw this.refuse("bad_state");
+    return t;
+  }
+
+  private autoPoint(run: Run) {
+    try {
+      const dir = this.workspace(run.taskId);
+      if (!this.hasPoints(run.taskId) || this.restoring(run.taskId) || !changedFiles(this.savedSnapshot(run.id), snapshot(dir)).length) return;
+      savePoint(dir, `Après le travail de ${run.agent.name}`);
+    } catch { /* le travail reste dans la copie, sans point */ }
+  }
+
+  /** Fichiers changés à la fois par la tâche et dans le projet de X. */
+  conflicts(taskId: string): string[] {
+    const dir = this.workspace(taskId);
+    return this.task(taskId).applied || !fs.existsSync(dir) ? [] : (conflicts(this.opt.projectDir, dir, this.baseFile(taskId)) ?? []).map((c) => c.path);
+  }
+
+  // --- Mémoire du projet ----------------------------------------------------
+
+  private memoire?: Memoire;
+  private memory() { return this.memoire ??= new Memoire(this.opt.dataDir, this.opt.projectDir); }
+  memoryView() { return { vue: this.memory().lire(), propositions: this.state.memory }; }
+
+  addMemory(actor: Actor, version: string, input: SaisieMemoire) { this.userOnly(actor); return this.remembered(this.memory().ajouter(version, input)); }
+  fixMemory(actor: Actor, version: string, id: string, input: SaisieMemoire) { this.userOnly(actor); return this.remembered(this.memory().corriger(version, id, input)); }
+  dropMemory(actor: Actor, version: string, id: string) { this.userOnly(actor); return this.remembered(this.memory().supprimer(version, id)); }
+
+  acceptMemory(actor: Actor, version: string, id: string) {
+    this.userOnly(actor);
+    const entry = this.proposal(id);
+    const now = this.memory().lire();
+    // Déjà dans le fichier : Relay s'était arrêté entre l'écriture et le journal.
+    const r = now.entrees.some((e) => e.id === id) ? { ok: true, vue: now } : this.memory().accepter(version, entry);
+    if (r.ok) this.record("memory.accepted", actor, { id });
+    return this.remembered(r);
+  }
+
+  refuseMemory(actor: Actor, id: string) {
+    this.userOnly(actor);
+    this.proposal(id);
+    this.record("memory.refused", actor, { id });
+    return { ok: true, donnees: this.memoryView() };
+  }
+
+  private proposal(id: string) {
+    const entry = this.state.memory.find((e) => e.id === id);
+    if (!entry) throw this.refuse("unknown_action");
+    return entry;
+  }
+  private remembered(r: ResultatMemoire) { return { ok: r.ok, donnees: { vue: r.vue, propositions: this.state.memory } }; }
+
+  // --- Suivi et dates -------------------------------------------------------
+
+  timeline() { return timeline(this.events, this.state, new Date()); }
+
+  setDue(actor: Actor, taskId: string, date: string | null) {
+    this.userOnly(actor);
+    this.task(taskId);
+    const e = proposeDue(taskId, date);
+    this.record(e.type, actor, e.data);
+  }
+
+  /** Signale une seule fois chaque date dépassée. */
+  signalDue() {
+    if (this.closing || !this.events.some((e) => e.type === "task.due")) return;
+    for (const s of this.timeline().dueSignals) this.record(s.type, ENGINE, s.data);
   }
 
   /** Ce que la tâche change par rapport au projet tel qu'il était au départ. */
@@ -827,6 +1163,7 @@ export class Engine {
   cancel(actor: Actor, taskId: string) {
     this.userOnly(actor);
     const t = this.task(taskId);
+    if (this.checking.has(taskId)) throw this.refuse("checking");
     if (t.activeRun || this.launching.has(taskId) || !canMove(t.state, "cancelled")) throw this.refuse("bad_state");
     this.record("task.changed", actor, { taskId }, { taskId, to: "cancelled", reason: TEXTS.cancelled });
   }
@@ -849,8 +1186,10 @@ export class Engine {
   }
 
   private enough(t: Task, fresh: Evidence[]): boolean {
-    const checks = fresh.filter((e) => e.kind === "check");
-    return checks.length > 0 && checks.every((e) => e.ok !== false)
+    // Seul le dernier résultat de chaque preuve compte.
+    const checks = new Map(fresh.filter((e) => e.kind === "check").map((e) => [e.proofIndex ?? e.detail, e]));
+    return checks.size > 0 && [...checks.values()].every((e) => e.ok !== false)
+      && this.contract(t).proofs.every((p, i) => p.kind !== "command" || checks.get(i)?.ok === true || checks.get(i)?.skipped === true)
       && (!this.contract(t).reviewer || fresh.filter((e) => e.kind === "review").at(-1)?.ok === true);
   }
 
@@ -859,9 +1198,9 @@ export class Engine {
     return !!this.contract(t).reviewer && !this.freshEvidence(t).some((e) => e.kind === "review");
   }
 
-  private addEvidence(taskId: string, by: string, kind: Evidence["kind"], ok: boolean | null, detail: string, contractVersion: number, snap: Snapshot) {
-    this.record("evidence.added", { kind: kind === "review" ? "agent" : "engine", name: by },
-      { taskId, evidence: { by, kind, ok, detail, fingerprint: fingerprint(snap), contractVersion } satisfies Evidence });
+  private addEvidence(taskId: string, by: string, kind: Evidence["kind"], ok: boolean | null, detail: string, contractVersion: number, snap: Snapshot, more: Pick<Evidence, "proofIndex" | "skipped"> = {}) {
+    this.record("evidence.added", more.skipped ? USER : { kind: kind === "review" ? "agent" : "engine", name: by },
+      { taskId, evidence: { by, kind, ok, detail, fingerprint: fingerprint(snap), contractVersion, ...more } satisfies Evidence });
   }
 
   // --- Outils internes ------------------------------------------------------

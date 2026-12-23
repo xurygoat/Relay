@@ -1,3 +1,7 @@
+import type { EntreeMemoire } from "./memory.ts";
+
+import type { CommandProof } from "./evidence.ts";
+
 export type TaskState =
   | "draft" | "ready" | "running" | "to_verify" | "awaiting_approval" | "validated"
   | "blocked" | "paused" | "interrupted" | "uncertain" | "failed" | "cancelled";
@@ -21,6 +25,7 @@ export interface FileChange { path: string; before: string | null; after: string
 
 /** "manual" ne peut pas être vérifiée par le moteur : elle reste affichée « non testé ». */
 export type Proof =
+  | CommandProof
   | { kind: "file_contains"; path: string; text: string }
   | { kind: "manual"; description: string };
 
@@ -91,6 +96,11 @@ export interface Evidence {
   detail: string;
   fingerprint: string;
   contractVersion: number;
+  /** Place de la preuve dans le contrat. Absente des anciens journaux. */
+  proofIndex?: number;
+  at?: string;
+  /** X a choisi de décider sans lancer ce test. */
+  skipped?: boolean;
 }
 
 export interface Task {
@@ -104,6 +114,8 @@ export interface Task {
   evidence: Evidence[];
   comments: string[];
   activeRun?: string;
+  /** Test du projet commencé et pas encore fini. */
+  checking?: string;
   failures: number;
   lastRefusal?: string;
   approvedFingerprint?: string;
@@ -126,6 +138,8 @@ export interface State {
   tokens: Record<string, Tokens>;
   quotas: Record<string, Quota>;
   plans: Plan[];
+  /** Souvenirs proposés par les agents, en attente de X. */
+  memory: EntreeMemoire[];
   atlasRun?: string;
   atlasSession?: { id: string; tool: string };
 }

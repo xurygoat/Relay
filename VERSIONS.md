@@ -2,6 +2,15 @@
 
 Chaque version reste dans [sa branche](https://github.com/xurygoat/Relay/branches/all?query=versions).
 
+## v0.3.0 : Des écrans complets, et les tests du projet
+
+- Nouveaux onglets : Suivi, Fichiers, Journal, Mémoire, Équipe, Mesures et Terminal, plus les Réglages.
+- Points de retour : la copie d'une tâche peut revenir à un état précédent.
+- Relay lance les tests du projet après le travail d'un agent, seulement après un clic, et garde les preuves. Ces tests ne sont pas encore isolés du reste du PC.
+- Messages à un rôle avec @nom, fichiers joints, et actions proposées par Atlas à confirmer.
+- Chaque agent est enfermé dans un groupe de processus Windows : l'arrêter arrête tout ce qu'il a lancé.
+- Testé sous Windows : 239 tests réussis sur 239, avec de faux modèles.
+
 ## v0.2.0 : Atlas gère Claude Code et Codex
 
 - Atlas propose un plan modifiable, avec un outil pour chaque tâche.

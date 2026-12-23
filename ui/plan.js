@@ -15,6 +15,7 @@ export function planUi({ el, button, act, $, names }) {
         el("p", { className: "muted" }, "Droit demandé : modifier ", el("code", { textContent: files(t.scope) }), ", dans une copie"),
         el("p", { className: "muted", textContent: "Réussi si :" }),
         el("ul", {}, ...t.criteria.map((c) => el("li", { textContent: c }))),
+        t.tests.length > 0 && el("p", { className: "muted", textContent: `Tests à lancer ensuite, avec ton accord : ${t.tests.join(", ")}` }),
         el("p", { className: "muted", textContent: [`${t.agent.name} travaille avec ${names[t.agent.tool] ?? t.agent.tool}${t.agent.model ? ` (${t.agent.model})` : ""}.`,
           t.reviewer && `${t.reviewer.name} vérifie avec ${names[t.reviewer.tool] ?? t.reviewer.tool}.`, waits(t)].filter(Boolean).join(" ") }),
         open && el("div", { className: "row" },
@@ -34,6 +35,7 @@ export function planUi({ el, button, act, $, names }) {
     const [objective, a] = area("p-objective", "Objectif", t.objective, 3);
     const [scope, b] = area("p-scope", "Fichiers ou dossiers que l'agent peut modifier, un par ligne (un point pour tout le projet)", t.scope.join("\n"), 3);
     const [criteria, c] = area("p-criteria", "Réussi si, un résultat par ligne", t.criteria.join("\n"), 4);
+    const [tests, d] = area("p-tests", "Tests à lancer ensuite, une commande par ligne (vide : aucun)", t.tests.join("\n"), 2);
     const known = team.some((x) => x.tool === t.agent.tool) ? team : [{ tool: t.agent.tool, label: names[t.agent.tool] ?? t.agent.tool }, ...team];
     const tool = el("select", { id: "p-tool" }, ...known.map((x) => el("option", { value: x.tool, textContent: x.label })));
     tool.value = t.agent.tool;
@@ -42,7 +44,7 @@ export function planUi({ el, button, act, $, names }) {
     const after = others.map((o) => [o.id, ...check(`${o.id}. ${o.objective}`, t.dependencies.includes(o.id))]);
     const error = el("p", { className: "error", role: "alert" });
     const lines = (n) => n.value.split("\n").map((x) => x.trim()).filter(Boolean);
-    const form = el("form", {}, el("h2", { textContent: `Modifier ${t.id}` }), ...a, ...b, ...c,
+    const form = el("form", {}, el("h2", { textContent: `Modifier ${t.id}` }), ...a, ...b, ...c, ...d,
       ...(known.length > 1 ? [el("label", { textContent: "Outil", for: "p-tool" }), tool] : []), r,
       after.length > 0 && el("fieldset", {}, el("legend", { textContent: "Commencer seulement après" }), ...after.map((x) => x[2]),
         el("p", { className: "muted", textContent: "Deux tâches qui touchent les mêmes fichiers se font toujours l'une après l'autre." })),
@@ -51,8 +53,8 @@ export function planUi({ el, button, act, $, names }) {
       e.preventDefault();
       error.textContent = "";
       // N'envoyer que ce qui a changé : un réglage que X n'a pas touché reste celui d'Atlas.
-      const now = { objective: objective.value.trim(), scope: lines(scope), criteria: lines(criteria), dependencies: after.filter((x) => x[1].checked).map((x) => x[0]), tool: tool.value, risky: risky.checked };
-      const old = { objective: t.objective, scope: t.scope, criteria: t.criteria, dependencies: others.map((o) => o.id).filter((id) => t.dependencies.includes(id)), tool: t.agent.tool, risky: t.risky };
+      const now = { objective: objective.value.trim(), scope: lines(scope), criteria: lines(criteria), dependencies: after.filter((x) => x[1].checked).map((x) => x[0]), tool: tool.value, risky: risky.checked, tests: lines(tests) };
+      const old = { objective: t.objective, scope: t.scope, criteria: t.criteria, dependencies: others.map((o) => o.id).filter((id) => t.dependencies.includes(id)), tool: t.agent.tool, risky: t.risky, tests: t.tests };
       const change = Object.fromEntries(Object.entries(now).filter(([k, v]) => JSON.stringify(v) !== JSON.stringify(old[k])));
       if (await act(e.submitter, "editPlanTask", { plan, task: t.id, change }, (m) => { error.textContent = m; })) box.close();
     });

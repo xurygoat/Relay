@@ -12,6 +12,8 @@ export interface Live {
   launching: ReadonlySet<string>;
   /** Le second agent doit-il encore vérifier cette version ? */
   needsReview: (t: Task) => boolean;
+  /** Des tests du projet attendent la décision de X. */
+  needsChecks?: (t: Task) => boolean;
 }
 
 /** Nouveaux essais permis sans X, après un échec du travail ou de la relecture. */
@@ -100,7 +102,7 @@ function line(s: State, t: Task, live: Live): { urgent: boolean; text: string } 
       return say(["à toi de décider", fresh && `${last.by} l'a vérifiée`, untested > 0 && `${count(untested, "critère non testé", "critères non testés")}`].filter(Boolean).join(", "));
     }
     case "to_verify":
-      return say(!live.needsReview(t) ? "vérification à relancer"
+      return say(live.needsChecks?.(t) ? "tests du projet à lancer ou à écarter" : !live.needsReview(t) ? "vérification à relancer"
         : reviewTries(s, t).count > 0 ? `${c.reviewer!.name} n'a pas donné d'avis, relance la vérification`
         : `${c.reviewer!.name} doit la vérifier`);
     case "failed":

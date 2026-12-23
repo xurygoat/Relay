@@ -7,7 +7,7 @@ async function lire(r) {
   return j;
 }
 /** Demande une action. Lance un Refus si le moteur dit non. */
-export const agir = (nom, donnees) => fetch(`/api/${nom}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(donnees) }).then(lire);
+export const agir = (nom, donnees, signal) => fetch(`/api/${nom}`, { signal, method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(donnees) }).then(lire);
 export const voir = (projet) => fetch(`/api/view?project=${encodeURIComponent(projet)}`).then(lire);
 export const etatDesOutils = () => fetch("/api/status").then(lire);
 /** Reçoit les changements en direct. */

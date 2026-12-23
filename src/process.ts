@@ -8,10 +8,7 @@ export function isAlive(pid: number, startedAt: string): boolean {
   try { process.kill(pid, 0); return true; } catch (e: any) { return e.code === "EPERM"; }
 }
 
-/**
- * Ferme l'agent et ses enfants. Sous Windows, c'est une version provisoire :
- * la V0 a montré qu'il faudra un « Job Object », qui tient aussi si Relay est tué.
- */
+/** Ferme l'agent et ses enfants connus. Sert sous Linux, et de secours sous Windows si le groupe (job.ts) ne répond pas. */
 export function killTree(child: ChildProcess) {
   if (!child.pid || child.exitCode !== null || child.signalCode !== null) return;
   if (process.platform === "win32") {

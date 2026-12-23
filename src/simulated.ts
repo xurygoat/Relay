@@ -19,6 +19,7 @@ export interface Scenario {
   session?: string;
   tokens?: Tokens;
   plan?: unknown;
+  intent?: unknown;
   end?: "done" | "failed" | "exit";
   verdict?: { ok: boolean; detail: string };
   /** Continue de tourner si Relay disparaît. */
