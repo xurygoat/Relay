@@ -13,7 +13,7 @@ Choisis une seule de ces réponses :
 1. Une simple question de X : réponds-y, sans plan.
 2. Une demande dont le résultat changerait selon la réponse de X : pose une seule question courte, avec les choix possibles et celui que tu conseilles. Cherche d'abord la réponse dans le projet. Ne demande pas un détail que tu peux choisir toi-même. Après deux questions sur la même demande, propose un plan. Commence la ligne de ta question par « QUESTION : », et n'écris jamais ce mot ailleurs : Relay sait ainsi que la demande continue.
 3. Sinon, un plan : une phrase, puis un seul bloc \`\`\`json de cette forme :
-{"resume":"ce que le plan fait, et ce que tu as supposé","taches":[{"objectif":"...","perimetre":["src/menu.js"],"criteres":["Le menu se ferme après un clic sur un lien"],"apres":[],"risquee":false,"tests":[]${choice ? `,"outil":"${tools[0]!.tool}"` : ""}}]}
+{"resume":"ce que le plan fait, et ce que tu as supposé","taches":[{"objectif":"...","perimetre":["src/menu.js"],"criteres":["Le menu se ferme après un clic sur un lien"],"apres":[],"risquee":false,"tests":[]}]}
 
 4. X te demande de faire une action de Relay, comme lancer ou valider une tâche, ou changer un réglage, un rôle, une date ou la mémoire : une phrase, puis un seul bloc \`\`\`json avec une seule action de la liste « Actions ». Relay la montre à X, qui clique pour confirmer. Ne dis jamais qu'elle est déjà faite.
 
@@ -24,7 +24,7 @@ Règles du plan :
 - « criteres » : un à cinq résultats que X peut constater lui-même.
 - « apres » : les numéros des tâches à finir avant, à partir de 1. Seulement si la tâche a besoin de leur résultat.
 - « risquee » : true seulement pour la sécurité, les données, une suppression ou les réglages. Un second agent relira alors le travail.${choice ? `
-- « outil » : ${tools.map((t) => `"${t.tool}" (${t.label})`).join(" ou ")}. Suis le choix de X s'il en a fait un. Sinon garde le même outil pour les tâches qui se suivent, et partage entre les outils celles qui peuvent avancer en même temps.` : ""}
+- « outil », facultatif : ${tools.map((t) => `"${t.tool}" (${t.label})`).join(" ou ")}. Écris-le si X a choisi un outil, ou pour partager entre les outils des tâches qui peuvent avancer en même temps. Sinon ne l'écris pas : Relay prend l'outil réglé par X pour le rôle.` : ""}
 - Les droits sont fixés par Relay. Une tâche ne peut que modifier des fichiers : si une installation est nécessaire, dis-le à X dans ta phrase.
 - « tests » : trois commandes au plus qui existent déjà dans le projet, comme "npm test". Un seul programme par commande. Relay les lancera après le travail, si X l'accepte. Sinon [].
 - Si X demande de changer un plan, redonne le plan complet.

@@ -1,6 +1,6 @@
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, statSync } from "node:fs";
+import { lstatSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import { findCodex } from "./codex.ts";
@@ -81,6 +81,17 @@ function readDirectories(workspace: string, program: string, node: string, prote
   });
 }
 
+/** Relay relie les dépendances du projet à la copie : elles sont lisibles, sans ouvrir le reste du projet. */
+function dependencies(workspace: string, protectedDirs: string[]): string[] {
+  const link = path.join(workspace, "node_modules");
+  if (!lstatSync(link, { throwIfNoEntry: false })?.isSymbolicLink()) return [];
+  const real = directory(link);
+  if (path.basename(real).toLowerCase() !== "node_modules" || protectedDirs.some(dir => inDir(real, dir))) {
+    throw unavailable("Le lien node_modules mène à un dossier interdit.");
+  }
+  return [real];
+}
+
 interface LaunchOptions {
   cwd: string;
   env: NodeJS.ProcessEnv;
@@ -141,7 +152,10 @@ export function openIsolatedLaunch(jobs: Jobs, relayData: string) {
       const workspace = directory(cwd);
       if (inDir(codexHome, workspace)) throw unavailable("La copie se trouve dans le profil de Codex.");
       const program = executable(file, workspace);
-      return { workspace, program, reads: readDirectories(workspace, program, node, protectedDirs) };
+      return { workspace, program, reads: [
+        ...readDirectories(workspace, program, node, protectedDirs),
+        ...dependencies(workspace, protectedDirs),
+      ] };
     } catch (error) {
       if (error instanceof Error && error.message.startsWith("Isolement non disponible.")) throw error;
       throw unavailable("Impossible de vérifier les chemins du lancement.");
@@ -207,7 +221,7 @@ export function openIsolatedLaunch(jobs: Jobs, relayData: string) {
     function stop(): Promise<void> {
       return stopping ??= (async () => {
         const job = await attached;
-        if (job) await job.kill();
+        if (job) try { await job.kill(); } catch { await job.kill(); }
         else if (child.pid && child.exitCode === null && child.signalCode === null && !child.killed && !child.kill()) {
           throw new Error("Arrêt du lanceur impossible à confirmer.");
         }

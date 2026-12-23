@@ -61,6 +61,8 @@ function identity(file: string) {
 
 interface WriteReceipt extends FileChange { identity: string; removed?: string; done?: boolean }
 
+const receiptPath = (backup: string, file: string) => path.join(`${backup}.écritures`, file);
+
 function receiptAt(file: string, change: FileChange): WriteReceipt | undefined {
   if (!fs.existsSync(file)) return;
   const receipt: WriteReceipt = JSON.parse(fs.readFileSync(file, "utf8"));
@@ -78,6 +80,21 @@ function finishRemoval(receiptFile: string, receipt: WriteReceipt, target: strin
   return true;
 }
 
+export function clearWriteReceipts(project: string, backup: string, files: FileChange[]) {
+  for (const f of files) {
+    const receiptFile = receiptPath(backup, f.path);
+    const receipt = receiptAt(receiptFile, f);
+    if (receipt?.removed) {
+      const target = path.join(project, f.path);
+      if (relativeInside(project, realTarget(path.dirname(target))) === null) {
+        throw new Error("Le dossier du fichier est sorti du projet : " + f.path);
+      }
+      finishRemoval(receiptFile, receipt, target);
+    }
+    fs.rmSync(receiptFile, { force: true });
+  }
+}
+
 export function applyFiles(project: string, workspace: string, backup: string, files: FileChange[]) {
   // D'abord tout sauvegarder, ensuite écrire.
   for (const f of files) {
@@ -87,7 +104,7 @@ export function applyFiles(project: string, workspace: string, backup: string, f
   const written: FileChange[] = [];
   for (const f of files) {
     const target = path.join(project, f.path);
-    const receiptFile = path.join(`${backup}.écritures`, f.path);
+    const receiptFile = receiptPath(backup, f.path);
     const now = fileHash(target);
     if (now === f.after) {
       const receipt = receiptAt(receiptFile, f);
@@ -100,6 +117,12 @@ export function applyFiles(project: string, workspace: string, backup: string, f
       throw new Error(`Le fichier ou sa sauvegarde a changé : ${f.path}`);
     }
     if (f.after === null) {
+      const previous = receiptAt(receiptFile, f);
+      if (previous) {
+        // Le fichier recréé peut cacher un déplacement encore en attente.
+        finishRemoval(receiptFile, previous, target);
+        fs.rmSync(receiptFile, { force: true });
+      }
       // Le déplacement laisse une preuve de la suppression même avant sa confirmation.
       const original = identity(target);
       if (!original) throw new Error(`Le fichier a changé : ${f.path}`);

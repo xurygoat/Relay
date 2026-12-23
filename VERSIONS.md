@@ -4,6 +4,24 @@ Chaque version reste dans [sa branche](https://github.com/xurygoat/Relay/branche
 
 > **Versions 0.1.0 à 0.3.0 :** lance les tests seulement avec `npm test`. La commande `node --test` seule peut aussi lancer un essai avec un vrai modèle, qui utilise ton quota Claude. Corrigé dans la 0.3.1.
 
+## v0.6.0 : Les tests du projet isolés du reste du PC
+
+- Sous Windows, avec Codex installé, Relay isole les tests du projet : pas d'Internet, pas de lecture ni d'écriture hors de leur copie, sauf la lecture des dépendances. Il vérifie cette isolation avant chaque lancement.
+- En automatique, un test part seul seulement si l'isolation vient d'être prouvée. Sinon Relay demande, et dit pourquoi. En manuel, chaque lancement demande un clic.
+- Corrections après une seconde relecture par Codex : Relay n'approuve rien sans que les changements actuels aient été ouverts, même depuis une carte d'Atlas. Les messages d'erreur entre agents sont masqués. L'annulation ne recrée plus un fichier supprimé entre-temps.
+- Plus de formes de secrets sont masquées. Une forme inconnue peut encore passer.
+- Le terminal accepte les accents composés, comme « ê ».
+- Atlas utilise l'outil réglé pour le rôle, sauf s'il en choisit un autre dans le plan.
+- Testé sous Windows, isolation réelle comprise : 511 tests, 510 réussis, aucun échec, 1 ignoré (liens symboliques). Les agents y sont simulés ou utilisent de faux modèles.
+
+Limites connues :
+
+- La collaboration n'a pas été essayée avec de vrais modèles.
+- Un projet placé dans AppData, ou un dossier `node_modules` vide, n'a pas d'isolation prouvée : Relay demande avant de lancer le test.
+- Un `node_modules` qui est un lien vers un autre projet reste lisible par un test isolé.
+- Après 20 000 caractères, le texte en direct d'une réponse s'arrête. Le message complet arrive à la fin.
+- Une version plus ancienne de Relay ne peut pas relire les données créées par celle-ci : garder une copie du dossier de données avant de changer de version.
+
 ## v0.5.0 : Un modèle par rôle, et des droits vérifiés à chaque lancement
 
 - Chaque rôle qui utilise Codex peut avoir son modèle, choisi dans la liste donnée par Codex. Sans liste, seul le modèle par défaut est accepté.

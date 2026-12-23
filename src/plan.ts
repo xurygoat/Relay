@@ -15,6 +15,8 @@ export interface TaskChange { objective?: string; scope?: string[]; criteria?: s
 const MAX_TASKS = 8;
 const LIMITS = { objective: 1000, item: 500, items: 40 };
 const no = (reason: string) => new Refused("incomplete", reason);
+// Ce choix sert à l'affectation initiale et ne fait pas partie du contrat enregistré.
+const explicitTools = new WeakSet<AgentRef>();
 
 function sentence(v: unknown, what: string, max: number): string {
   if (typeof v !== "string" || v.trim() === "") throw no(`${what} manque`);
@@ -96,12 +98,16 @@ export function toContracts(plan: any, atlas: AgentRef, offset: number, tools: T
       if (!Number.isInteger(k) || (k as number) < 1 || (k as number) > raw.length || k === i + 1) throw no(`${who} : elle dépend d'une tâche qui n'existe pas`);
       return (k as number) - 1;
     });
-    return {
+    const tool = t?.outil;
+    const explicit = tool !== undefined && tool !== null && tool !== "";
+    const draft = {
       after: [...new Set<number>(numbers)], criteria, tests: testsOf(t?.tests, who),
       objective: sentence(t?.objectif, `${who} : l'objectif`, LIMITS.objective),
       scope: scopeOf(t?.perimetre, who),
-      ...agents(t?.outil === undefined || t.outil === null || t.outil === "" ? own : findTool(t.outil, known, who), t?.risquee === true, known),
+      ...agents(explicit ? findTool(tool, known, who) : own, t?.risquee === true, known),
     };
+    if (explicit) explicitTools.add(draft.agent);
+    return draft;
   });
 
   // Numéroter dans l'ordre de travail, en gardant l'ordre d'Atlas quand il est possible.
@@ -127,9 +133,8 @@ export function assignDefaultRole(tasks: PlannedTask[], dataDir: string, atlas: 
     : [atlasTool(atlas, tools)];
   const team = readTeam(dataDir, ordered);
   return tasks.map((t) => {
-    const contract = assign(team, t.contract, "nova");
-    // Atlas a confié cette tâche à l'autre outil : X le voit dans le plan. Le rôle fixe seulement le nom et les droits.
-    if (t.contract.agent.tool !== atlas.tool) { const { model: _, ...role } = contract.agent; contract.agent = { ...role, ...t.contract.agent, name: role.name }; }
+    const chosen = explicitTools.has(t.contract.agent) ? t.contract.agent : undefined;
+    const contract = assign(team, t.contract, "nova", chosen);
     if (contract.reviewer?.tool === contract.agent.tool) {
       const other = ordered.find((tool) => tool.tool !== contract.agent.tool);
       if (other) contract.reviewer = { name: contract.reviewer.name, tool: other.tool, ...(other.model ? { model: other.model } : {}) };

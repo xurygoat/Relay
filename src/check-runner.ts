@@ -45,16 +45,20 @@ interface LaunchOptions {
   shell: false;
 }
 
+export type CheckLaunch = (file: string, args: string[], options: LaunchOptions) => {
+  child: ChildProcess;
+  stop: () => void | Promise<void>;
+};
+
 interface CheckOptions {
   workspace: string;
-  launch: (file: string, args: string[], options: LaunchOptions) => {
-    child: ChildProcess;
-    stop: () => void | Promise<void>;
-  };
+  launch: CheckLaunch;
   onOutput?: (output: string) => void;
   signal?: AbortSignal;
   /** Copie jetable : ce que le test y change n'a pas d'importance. */
   disposable?: boolean;
+  /** Le lanceur MXC distingue le démarrage du programme de son code de sortie. */
+  isolated?: boolean;
 }
 
 interface CheckResult {
@@ -68,7 +72,7 @@ interface CheckResult {
   detail: string;
 }
 
-function command(spec: CommandProof, workspace: string): [string, string[]] {
+export function resolveCheckCommand(spec: CommandProof, workspace: string): [string, string[]] {
   if (/^npm(?:\.cmd)?$/i.test(spec.file)) {
     const bin = path.dirname(process.execPath);
     const cli = [
@@ -148,7 +152,7 @@ function captureOutput() {
   return { stream, text: () => cut ? redact(head) + CUT + redact(tail) : redact(head + tail) };
 }
 
-export async function runCheck(spec: CommandProof, { workspace, launch, onOutput, signal, disposable }: CheckOptions): Promise<CheckResult> {
+export async function runCheck(spec: CommandProof, { workspace, launch, onOutput, signal, disposable, isolated }: CheckOptions): Promise<CheckResult> {
   validateCommand(spec);
   const started = performance.now();
   let before: string | null = null;
@@ -164,7 +168,7 @@ export async function runCheck(spec: CommandProof, { workspace, launch, onOutput
     if (signal?.aborted) {
       detail = "Vérification annulée.";
     } else {
-      const [file, args] = command(spec, workspace);
+      const [file, args] = resolveCheckCommand(spec, workspace);
       const { child, stop } = launch(file, args, { cwd: workspace, env: cleanEnv(), shell: false });
       try {
         child.stdout?.setEncoding("utf8").on("data", stdout.write);
@@ -198,13 +202,14 @@ export async function runCheck(spec: CommandProof, { workspace, launch, onOutput
   try { after = fingerprint(snapshot(workspace)); }
   catch (error) { detail += ` Empreinte indisponible : ${(error as Error).message}`; }
   const changed = before === null || after === null ? null : before !== after;
-  if (code === 127) detail = "Programme introuvable.";
+  const missing = code === 127 && !isolated;
+  if (missing) detail = "Programme introuvable.";
   if (changed && !disposable) detail += " La copie de travail a changé pendant la vérification.";
   stdout.end();
   stderr.end();
   const text = output.text();
   onOutput?.(text);
-  const ok = stopError !== undefined || code === null || code === 127 || before === null || (changed !== false && !disposable) ? null : code === 0;
+  const ok = stopError !== undefined || code === null || missing || before === null || (changed !== false && !disposable) ? null : code === 0;
   return {
     ok, code, durationMs: Math.round(performance.now() - started), output: text,
     before, after, changed, detail: redact(detail.trim() || (ok ? "Commande réussie." : "Commande échouée.")),

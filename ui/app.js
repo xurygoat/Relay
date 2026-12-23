@@ -54,10 +54,11 @@ function backTo(box, key) {
 const button = (text, name, data, cls = "") => el("button", { type: "button", textContent: text, className: cls, "data-key": `${name}:${JSON.stringify(data)}`, on: (e) => act(e.currentTarget, name, data) });
 
 // --- Rafraîchir -------------------------------------------------------------
-let loading = null, again = false;
+let loading = null, again = false, rouvrir = false;
 /** Projets dont le dossier ou le journal ne s'ouvre pas. */
 const broken = new Set();
 function refresh() {
+  if (rouvrir) return;
   if (loading) again = true;
   else loading = reload().finally(() => { loading = null; });
   return loading;
@@ -72,15 +73,23 @@ async function reload() {
         if (e.code === 409) { toast(e.message); broken.add(wanted); current = ""; again = wanted !== ""; continue; }
         throw e;
       }
+      if (rouvrir) return;
       if (wanted !== current) { again = true; continue; }
       offline(false);
       view = j;
       if (!j.project && (current || j.projects.some((p) => !p.archived && !p.missing))) { const usable = j.projects.filter((p) => !p.archived && !p.missing && !broken.has(p.id)); current = (usable.find((p) => p.id === j.display?.last) ?? usable[0])?.id ?? ""; again = !!current; }
       draw();
     } while (again);
-  } catch { offline(true); }
+  } catch (e) { offline(true, e.code); }
 }
-function offline(v) { $("offline").hidden = !v; for (const id of ["send", "add", "pause"]) $(id).disabled = v; }
+function offline(v, code) {
+  if (code === 401) {
+    rouvrir = true;
+    $("offline").textContent = "Rouvre Relay avec relay.cmd.";
+  }
+  $("offline").hidden = !v;
+  for (const id of ["send", "add", "pause"]) $(id).disabled = v;
+}
 
 /** Le moteur retient où X en est dans le projet courant. Un échec ici ne gêne pas le travail. */
 const retenir = (change = {}) => { if (current) call("saveDisplay", change).catch(() => {}); };
@@ -93,12 +102,17 @@ monterReglages(document.body, {
 void ecouter({
   message: (e) => {
     if (e.t === "terminal") return ecrans.message(e);
-    if (e.t === "delta" && e.project === current) { live[e.run] = (live[e.run] ?? "") + e.text; drawLive(); }
+    if (e.t === "delta") {
+      if (e.text) live[e.run] = (live[e.run] ?? "") + e.text;
+      else delete live[e.run];
+      if (e.project === view.project) drawLive();
+    }
     if (e.t === "error") toast(e.text);
     if (e.t === "change" && (!e.project || e.project === current)) refresh();
   },
-  ouvert: () => { live = {}; drawLive(); refresh(); ecrans.reprendre(); },
-  coupe: () => offline(true),
+  ouvert: () => { refresh(); ecrans.reprendre(); },
+  reprise: (runs) => { live = runs; drawLive(); },
+  coupe: (code) => offline(true, code),
 });
 
 /** Remplace le contenu seulement s'il a changé, et garde le focus et les blocs ouverts. */
@@ -122,7 +136,7 @@ function draw() {
   put("projects", [v.projects, current], () => v.projects.filter((p) => !p.archived).map((p) => el("div", { className: "project" },
     el("button", { type: "button", textContent: p.name, title: p.dir, "aria-current": String(p.id === current), on: () => {
       if (p.missing) return openProject(p);
-      broken.delete(p.id); current = p.id; localStorage.setItem("project", current); retenir(); live = {}; drawn.feed = ""; refresh();
+      broken.delete(p.id); current = p.id; localStorage.setItem("project", current); retenir(); drawn.feed = ""; refresh();
     } }),
     el("button", { type: "button", className: "link", textContent: "…", title: `Options de ${p.name}`, "aria-label": `Options de ${p.name}`, on: () => openProject(p) }))));
   const archived = v.projects.filter((p) => p.archived);
@@ -140,11 +154,6 @@ function draw() {
   tools();
   const plans = v.plans ?? [], feedData = [current, v.feed, plans.map((p) => p.taskIds.map((id) => v.tasks.find((t) => t.id === id))), v.mode];
   const feed = $("feed"), low = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 80;
-  const running = new Set((v.runs ?? []).map((r) => r.id));
-  for (const k of Object.keys(live)) if (!running.has(k)) delete live[k];
-  // Un message complet remplace son texte en direct.
-  const last = v.feed?.findLast((f) => f.kind === "agent")?.seq;
-  if (last !== drawn.last) { drawn.last = last; live = {}; }
   if (put("feed", feedData, () => on ? feedNodes(v, plans) : [welcome()]) && low) feed.scrollTop = feed.scrollHeight;
   drawLive();
   if (!on) { message.vider(); for (const id of ["asks", "tasks"]) { $(id).replaceChildren(); drawn[id] = ""; } $("footer").textContent = ""; return; }
@@ -304,6 +313,7 @@ function taskCard(t) {
   else if (t.checks.length) {
     if (t.state === "failed") go("Faire corriger");
     if (idle) b.push(button(t.state === "failed" ? "Relancer les tests" : "Lancer les tests", "runChecks", id, t.state === "failed" ? "" : "main-action"));
+    if (idle) for (const c of t.checksWithoutIsolation) b.push(button(`Relancer sans isolation : ${c.label}`, "runCheckWithoutIsolation", { ...id, checkId: c.checkId }));
     b.push(button("Continuer sans ces tests", "skipChecks", id));
     if (t.toReview) go("Faire vérifier", "");
   }
@@ -322,7 +332,8 @@ function taskCard(t) {
     el("p", { className: `state ${TONE[t.state] ?? ""}`, textContent: talking ? (x.next === "arbiter" ? `Atlas départage ${x.from} et ${x.to}` : `${x.from} attend la réponse de ${x.to}`) : t.active && x && x.next !== "opener" ? `${x.from} attend ta réponse` : t.active ? `${t.active.name} ${t.active.role === "review" ? "vérifie" : "travaille"}` : t.checking ? "Relay lance les tests" : t.state === "ready" && t.waitsFor.length ? `Attend ${t.waitsFor.join(", ")}` : t.label[0].toUpperCase() + t.label.slice(1) }),
     !t.active && !["ready", "validated"].includes(t.state) && el("p", { className: "muted", textContent: t.reason }),
     t.checks.length > 0 && !t.active && el("div", {}, el("p", {}, `Tests à lancer sur ton PC : `, el("code", { textContent: t.checks.join(", ") })),
-      !t.checking && el("p", { className: "alert", textContent: "Protection partielle : ces tests exécutent du code du projet, qui pourrait toucher au reste de ton PC. Ils tournent dans une copie jetable." })),
+      !t.checking && el("p", { className: "alert", textContent: "Relay essaie d'abord d'isoler ces tests. Sans isolation prouvée, si tu les lances, leur code pourrait toucher au reste de ton PC. Ils tournent dans une copie jetable." }),
+      t.checkIsolation && el("p", { className: "muted", textContent: `Dernier essai, ${t.checkIsolation.label} : ${t.checkIsolation.level}. ${t.checkIsolation.reason}` })),
     t.protection && !["validated", "cancelled"].includes(t.state) && el("p", { className: "muted", title: t.protection.detail, textContent: t.protection.ok ? "Protection : isolé, vérifié" : "Protection : standard, partielle" }),
     t.talks > 0 && el("p", { className: "muted", textContent: `Réponses entre agents : ${t.talks} sur ${view.exchangeCap}` }),
     t.commit && el("p", { className: "muted", textContent: `Enregistrée dans Git, commit ${t.commit}.` }),

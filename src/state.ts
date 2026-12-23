@@ -1,8 +1,9 @@
 import type { Contract, EventRecord, State, Task } from "./types.ts";
+import type { CheckIsolation } from "./checks.ts";
 import { canMove } from "./states.ts";
 
 declare module "./types.ts" {
-  interface Task { correctionDemandee?: boolean }
+  interface Task { correctionDemandee?: boolean; checkIsolation?: CheckIsolation }
 }
 
 export const emptyState = (): State => ({
@@ -125,6 +126,16 @@ export function apply(s: State, e: EventRecord): void {
     }
     case "check.started": task().checking = d.checkId; break;
     case "check.ended": delete task().checking; break;
+    case "check.isolation": {
+      const t = task();
+      t.checkIsolation = {
+        index: d.index, label: d.label, level: d.level, reason: d.reason, address: d.address, contractVersion: d.contractVersion,
+        ...(d.interruptedAttempt ? { interruptedAttempt: d.interruptedAttempt } : {}),
+      };
+      if (d.level === "sonde") t.checking = d.checkId;
+      if (d.level === "bloqué") delete t.checking;
+      break;
+    }
     case "result.approved": { const t = task(); t.approvedFingerprint = d.fingerprint; if (t.applied) t.applied.done = true; break; }
     case "result.rejected": { const t = task(); t.comments.push(d.comment); t.correctionDemandee = true; break; }
     case "settings.exchanges": s.exchangeCap = d.perTask; break;

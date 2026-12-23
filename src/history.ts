@@ -97,6 +97,9 @@ const descriptions: Record<string, Description> = {
     Résultat: d.evidence?.ok === null ? "non testé" : d.evidence?.ok, Détail: d.evidence?.detail, "Version du contrat": d.evidence?.contractVersion,
   })],
   "check.started": ["preuves", "Test lancé", (d) => detail({ Commande: d.label, "Version du contrat": d.contractVersion })],
+  "check.isolation": ["preuves", "Isolation du test", (d) => detail({
+    Commande: d.label, Protection: d.level, Raison: d.reason, Adresse: d.address,
+  })],
   "check.ended": ["preuves", "Test terminé", (d) => detail({
     Commande: d.label, Résultat: d.ok === null ? "non testé" : d.ok ? "réussi" : "échoué", Code: d.code, "Durée (ms)": d.durationMs, Détail: d.detail, Sortie: d.output,
   })],

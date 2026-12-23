@@ -12,6 +12,7 @@ const FILES: Record<string, [string, string]> = {
   ...Object.fromEntries(["style", "panneaux", "mentions", ...SCREENS].map((n) => [`/${n}.css`, [`${n}.css`, "text/css"]])),
 };
 const MAX_BODY = 1_000_000;
+const MAX_DIRECT = 20_000;
 
 export interface Extra {
   pickFolder: () => Promise<string | null>;
@@ -25,8 +26,23 @@ export interface Extra {
 export async function serve(app: App, extra: Extra, port = 0): Promise<{ url: string; port: number; close: () => Promise<void> }> {
   const token = randomBytes(32).toString("base64url");
   const clients = new Set<http.ServerResponse>();
+  const direct = new Map<string, string>();
+  const frame = (m: object) => `data: ${JSON.stringify(m)}\n\n`;
   let host = "";
-  app.notify = (m) => { for (const c of clients) c.write(`data: ${JSON.stringify(m)}\n\n`); };
+  app.notify = (m) => {
+    if ("t" in m && m.t === "delta" && "run" in m && typeof m.run === "string" && "text" in m && typeof m.text === "string") {
+      if (!m.text) direct.delete(m.run);
+      else {
+        const before = direct.get(m.run) ?? "";
+        const text = m.text.slice(0, MAX_DIRECT - before.length);
+        if (!text) return;
+        direct.set(m.run, before + text);
+        m = { ...m, text };
+      }
+    }
+    const data = frame(m);
+    for (const c of clients) c.write(data);
+  };
   const expected = Buffer.from(token);
 
   const server = http.createServer(async (q, s) => {
@@ -52,7 +68,7 @@ export async function serve(app: App, extra: Extra, port = 0): Promise<{ url: st
       if (q.method === "GET") {
         if (url.pathname === "/events") {
           s.writeHead(200, { "content-type": "text/event-stream" });
-          s.write(": ok\n\n");
+          s.write(frame({ t: "direct", runs: Object.fromEntries(direct) }));
           clients.add(s);
           s.on("close", () => clients.delete(s));
           return;

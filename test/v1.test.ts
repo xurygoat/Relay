@@ -10,6 +10,7 @@ import { createHash } from "node:crypto";
 import { fork, spawnSync, type ChildProcess } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { setTimeout as sleep } from "node:timers/promises";
+import { checksDir } from "../src/checks.ts";
 
 const LIMIT = 20_000;
 const open = new Set<ChildProcess>();
@@ -89,16 +90,23 @@ const task = (v: any, id: string) => v.tasks.find((t: any) => t.id === id);
 
 /** Un projet déjà commencé par X, avec Git s'il est là, des fins de ligne Windows et un secret. */
 function project() {
-  const base = fs.mkdtempSync(path.join(os.tmpdir(), "relay-v1-")), dir = path.join(base, "projet été");
+  // Comme chez X : les données de Relay sont dans AppData, le projet non. L'isolation ne lit pas un projet placé dans AppData.
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), "relay-v1-")), home = fs.mkdtempSync(path.join(process.cwd(), ".test-v1-"));
+  test.after(() => fs.rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }));
+  const dir = path.join(home, "projet été");
   fs.mkdirSync(path.join(dir, "src/menu"), { recursive: true });
   fs.writeFileSync(path.join(dir, "src/menu/menu.js"), "ouvrir();\r\n");
   fs.writeFileSync(path.join(dir, "notes de X.txt"), Buffer.from([0xff, 0, 13, 10, 0xe9]));
   fs.writeFileSync(path.join(dir, ".env"), "CLE=secret");
   // Le vrai test du projet. Le fichier « lent » le bloque, pour tuer Relay pendant qu'il tourne. Il salit exprès son dossier.
+  // Isolé, ce test ne voit que sa copie et les dépendances du projet : « lent » est donc dans node_modules.
+  fs.mkdirSync(path.join(dir, "node_modules/outil"), { recursive: true });
+  fs.writeFileSync(path.join(dir, "node_modules/outil/package.json"), "{}");
+  fs.writeFileSync(path.join(dir, "package.json"), "{}");
   fs.mkdirSync(path.join(dir, "test"));
   fs.writeFileSync(path.join(dir, "test/menu.mjs"), `import fs from "node:fs";
-fs.writeFileSync("trace-du-test.txt", "");
-if (fs.existsSync(${JSON.stringify(path.join(base, "lent"))})) { fs.writeFileSync(${JSON.stringify(path.join(base, "commence"))}, String(process.pid)); setInterval(() => { if (!fs.existsSync(${JSON.stringify(path.join(base, "lent"))})) process.exit(1); }, 100); }
+fs.writeFileSync("trace-du-test.txt", String(process.pid));
+if (fs.existsSync("node_modules/lent")) setInterval(() => { if (!fs.existsSync("node_modules/lent")) process.exit(1); }, 100);
 else if (!fs.readFileSync("src/menu/menu.js", "utf8").includes("375")) { console.log("le menu reste ouvert"); process.exit(1); }
 `);
   spawnSync("git", ["init", "-q"], { cwd: dir });
@@ -183,17 +191,21 @@ test("La V1 est réussie si : le parcours de X, de la demande à la validation",
   const proofs = async () => (await relay.act("diff", { task: "T1" })).proofs.map((p: any) => [p.kind, p.status]);
   await step("4 bis. Relay est aussi tué pendant un test du projet", async () => {
     assert.equal(relay.journal().filter((e) => e.type === "check.started").length, 0, "aucun test sans l'accord de X");
-    fs.writeFileSync(path.join(base, "lent"), "");
+    const slow = path.join(dir, "node_modules/lent"), root = checksDir(path.join(base, "relay/projets", relay.id));
+    // Les dossiers de l'isolation apparaissent et disparaissent pendant la lecture.
+    const trace = () => { try { return fs.readdirSync(root, { recursive: true, encoding: "utf8" }).find((f) => path.basename(f) === "trace-du-test.txt"); } catch { return undefined; } };
+    let pid = 0;
+    fs.writeFileSync(slow, "");
     await relay.act("runChecks", { task: "T1" });
-    await relay.wait("le test commencé", () => fs.existsSync(path.join(base, "commence")));
+    await relay.wait("le test commencé", () => { const f = trace(); pid = f ? Number(fs.readFileSync(path.join(root, f), "utf8")) : 0; return pid > 0; });
     await relay.kill();
     if (process.platform === "win32") {
       // Le groupe de Windows ferme le test avec Relay. Sous Linux, il continue : ce cas n'existe que pour le développement.
-      const pid = Number(fs.readFileSync(path.join(base, "commence"), "utf8")), alive = () => { try { process.kill(pid, 0); return true; } catch { return false; } };
+      const alive = () => { try { process.kill(pid, 0); return true; } catch { return false; } };
       for (let i = 0; i < 100 && alive(); i++) await sleep(50);
       assert.equal(alive(), false, "le test du projet est fermé avec Relay");
     }
-    fs.rmSync(path.join(base, "lent"));
+    fs.rmSync(slow);
     await relay.start();
     const v = await relay.view();
     assert.deepEqual([task(v, "T1").state, task(v, "T1").checking, task(v, "T1").checks], ["to_verify", false, ["node test/menu.mjs"]], "le test coupé ne compte pas comme réussi");
@@ -314,10 +326,12 @@ test("Relay tué avec trois tâches ouvertes : finie, interrompue et incertaine,
     await relay.kill();
     await relay.start();
     // En automatique, seule la tâche interrompue repart, une fois, jusqu'à la décision de X.
-    await relay.wait("T1 prête pour les tests", (v) => task(v, "T1").checks.length && !task(v, "T1").toReview && !task(v, "T1").active);
-    // Même en automatique, un test du projet attend X. Ici, X choisit de s'en passer.
-    assert.equal(relay.journal().filter((e) => e.type === "check.started").length, 0);
-    await relay.act("skipChecks", { task: "T1" });
+    // Un test du projet part seul si l'isolation est prouvée. Sinon il attend X, qui choisit ici de s'en passer.
+    const ended = await relay.wait("T1 testée ou en attente de X", (v) => task(v, "T1").state === "awaiting_approval" || (!task(v, "T1").toReview && !task(v, "T1").active && task(v, "T1").checkIsolation?.level === "bloqué"));
+    const alone = relay.journal().filter((e) => e.type === "check.started");
+    assert.ok(alone.every((e) => e.data.level === "isolé"));
+    if (process.env.RELAY_TEST_MXC === "1") assert.equal(alone.length, 1, "avec l'isolation, le test part seul");
+    if (task(ended, "T1").state !== "awaiting_approval") await relay.act("skipChecks", { task: "T1" });
     const v = await relay.state("T1", "awaiting_approval");
     assert.deepEqual(v.tasks.map((t: any) => [t.id, t.state]), [["T1", "awaiting_approval"], ["T2", "awaiting_approval"], ["T3", "uncertain"]]);
     assert.deepEqual(relay.journal().filter((e) => e.type === "run.ended" && e.data.outcome === "crash").map((e) => [e.data.taskId, e.change.to]), [["T1", "interrupted"], ["T3", "uncertain"]]);

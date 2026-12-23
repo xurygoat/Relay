@@ -35,11 +35,11 @@ export const destination = (projet, t, ecrire) => ecrire
 export const voir = (projet) => appeler(`/api/view?project=${encodeURIComponent(projet)}`).then(lire);
 export const etatDesOutils = () => appeler("/api/status").then(lire);
 /** Reçoit les changements en direct. */
-export async function ecouter({ message, ouvert, coupe }) {
+export async function ecouter({ message, ouvert, coupe, reprise }) {
   for (;;) {
     try {
       const r = await appeler("/events");
-      if (r.status === 401 || r.status === 403) { coupe(); return; }
+      if (r.status === 401 || r.status === 403) { coupe(r.status); return; }
       if (!r.ok || !r.body) throw new Error("Flux indisponible");
       ouvert();
       let attente = "";
@@ -49,7 +49,10 @@ export async function ecouter({ message, ouvert, coupe }) {
         while ((fin = attente.indexOf("\n\n")) !== -1) {
           const trame = attente.slice(0, fin);
           attente = attente.slice(fin + 2);
-          if (trame.startsWith("data: ")) message(JSON.parse(trame.slice(6)));
+          if (!trame.startsWith("data: ")) continue;
+          const m = JSON.parse(trame.slice(6));
+          if (m.t === "direct") reprise?.(m.runs);
+          else message(m);
         }
       }
     } catch { /* Le flux sera rouvert et la page relira l'état. */ }

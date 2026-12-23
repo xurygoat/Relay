@@ -24,7 +24,7 @@ import { commitMessage, commitPreview, commitTask } from "./git-commit.ts";
 import { Memoire, forPrompt, proposer, type ResultatMemoire, type SaisieMemoire } from "./memory.ts";
 import { measures, type groupComputer, type ProcessRoot } from "./measures.ts";
 import { proposeDue, timeline } from "./timeline.ts";
-import { applyFiles, checkTargets, filesDiff, undoFiles, type FileDiff } from "./project.ts";
+import { applyFiles, checkTargets, clearWriteReceipts, filesDiff, undoFiles, type FileDiff } from "./project.ts";
 import { assignDefaultRole, BAD_PLAN, editPlan, toContracts, withoutTask, type PlannedTask, type TaskChange } from "./plan.ts";
 import { filesForTask, withAttachments } from "./attachments.ts";
 import { capNotice } from "./cap-notice.ts";
@@ -35,8 +35,9 @@ import { lastJson } from "./prompts.ts";
 import { readCall, readOpinion, readRuling, noteText, replyBriefing, REPLY_MS, ROUNDS, TALK, toAgent, type Colleagues, type ReplyAs } from "./exchange.ts";
 import { cleanEnv, isAlive, killTree } from "./process.ts";
 import type { Job } from "./job.ts";
-import { checkCopy, dropCheckCopy, launcher } from "./checks.ts";
-import { runCheck } from "./check-runner.ts";
+import { checkCopy, checksDir, dropCheckCopy, launcher, probeCheckIsolation, tidyChecksDir, type CheckIsolation, type CheckSandbox } from "./checks.ts";
+import { runCheck, type CheckLaunch } from "./check-runner.ts";
+import { PROBE_ADDRESS } from "./codex.ts";
 import { evidenceView, type CommandProof } from "./evidence.ts";
 import type { Adapter, LaunchContext, ToolInfo } from "./adapter.ts";
 
@@ -83,6 +84,7 @@ interface Live {
   /** Groupe qui contient l'agent et tout ce qu'il lance. */
   group?: Promise<Job>;
   halted?: Promise<void>;
+  haltUnconfirmed?: boolean;
 }
 
 export interface Options {
@@ -90,7 +92,7 @@ export interface Options {
   projectDir: string;
   adapters: Record<string, Adapter>;
   onEvent?: (e: EventRecord) => void;
-  /** Texte en direct, pas encore enregistré. */
+  /** Fragment masqué en direct. Une chaîne vide efface le texte de cette exécution. */
   onDelta?: (runId: string, text: string) => void;
   /** Place un agent dans un groupe fermé avec Relay. Sans cela, l'arrêt reste approximatif. */
   attach?: (pid: number, startedAt: number) => Promise<Job>;
@@ -108,8 +110,11 @@ export interface Options {
   passMs?: number;
   /** Action proposée par Atlas. Elle ne fait rien sans un clic de X. */
   onIntent?: (raw: unknown) => void;
-  /** Des tests du projet sont finis : la suite peut partir. */
+  /** La suite peut partir après un test du projet ou la fermeture d'un ancien collègue. */
   onChecks?: () => void;
+  checkAddress?: () => string;
+  openCheckSandbox?: () => CheckSandbox | Promise<CheckSandbox>;
+  checkLauncher?: CheckLaunch;
   /** X a indiqué où se trouve maintenant un dossier déplacé. */
   movedFrom?: string;
 }
@@ -128,9 +133,11 @@ export class Engine {
   private launching = new Set<string>();
   /** Collègues encore actifs après une coupure de Relay. */
   private ghosts: Run[] = [];
+  private ghostTimer?: ReturnType<typeof setTimeout>;
   private closing = false;
   /** Tests du projet en cours, par tâche. */
-  private checking = new Map<string, { abort: AbortController; finished: Promise<void> }>();
+  private checking = new Map<string, { abort: AbortController; finished: Promise<void>; automatic: boolean }>();
+  private attemptedChecks = new Map<string, string>();
 
   private constructor(opt: Options) {
     this.opt = opt;
@@ -164,7 +171,10 @@ export class Engine {
   /** Fermeture normale : arrête les agents et classe leur travail avant de partir. */
   async close() {
     this.closing = true;
-    for (const c of [...this.checking.values()]) { c.abort.abort(); await c.finished; }
+    clearTimeout(this.ghostTimer);
+    const checks = [...this.checking.values()];
+    for (const c of checks) c.abort.abort();
+    await Promise.all(checks.map((c) => c.finished));
     for (const l of [...this.live.values()]) { l.stopping = true; void this.halt(l); await l.finished; }
     this.journal.close();
     await this.unlock();
@@ -174,8 +184,16 @@ export class Engine {
 
   // --- Réglages -------------------------------------------------------------
 
-  setMode(actor: Actor, mode: Mode) { this.userOnly(actor); this.record("settings.mode", actor, { mode }); }
-  setPaused(actor: Actor, paused: boolean) { this.userOnly(actor); this.record("settings.pause", actor, { paused }); }
+  setMode(actor: Actor, mode: Mode) {
+    this.userOnly(actor);
+    this.record("settings.mode", actor, { mode });
+    if (mode === "manual") for (const c of this.checking.values()) if (c.automatic) c.abort.abort();
+  }
+  setPaused(actor: Actor, paused: boolean) {
+    this.userOnly(actor);
+    this.record("settings.pause", actor, { paused });
+    if (paused) for (const c of this.checking.values()) c.abort.abort();
+  }
   setCap(actor: Actor, cap: State["cap"]) {
     this.userOnly(actor);
     if (!Number.isSafeInteger(cap.launches) || ![cap.launches, cap.workMs].every((n) => Number.isFinite(n) && n >= 0)) throw new Refused("incomplete", TEXTS.incomplete);
@@ -489,7 +507,15 @@ export class Engine {
   /** Mode automatique : lance ce qui peut l'être. Ne touche jamais à une tâche incertaine. */
   async runReady(): Promise<string[]> {
     const started: string[] = [];
-    if (this.state.mode !== "auto" || this.state.paused) return started;
+    if (this.state.mode !== "auto" || this.state.paused || this.closing) return started;
+    const haunted = this.haunted();
+    for (const t of Object.values(this.state.tasks)) {
+      if (t.state !== "to_verify" || t.activeRun || haunted.includes(t.id) || this.isChecking(t.id) || this.launching.has(t.id) || this.restoring(t.id)) continue;
+      const checks = this.pendingChecks(t);
+      if (!checks.length) continue;
+      const attempt = this.checkAttempt(t);
+      if (this.attemptedChecks.get(t.id) !== attempt && t.checkIsolation?.interruptedAttempt !== attempt) this.startChecks(t, checks, ENGINE);
+    }
     const tried = new Set<string>();
     // Un agent attend pendant que son collègue répond : à deux, ils comptent pour un.
     while ([...this.live.keys()].filter((id) => this.state.runs[id]?.role !== "reply").length < MAX_PARALLEL) {
@@ -540,6 +566,16 @@ export class Engine {
   private haunted(): string[] {
     this.ghosts = this.ghosts.filter((r) => isAlive(r.pid!, r.startedAt));
     return this.ghosts.map((r) => r.taskId);
+  }
+
+  private watchGhosts() {
+    const before = this.ghosts.length;
+    if (!before) return;
+    this.ghostTimer = setTimeout(() => {
+      this.haunted();
+      this.watchGhosts();
+      if (this.ghosts.length < before) this.opt.onChecks?.();
+    }, 1000).unref();
   }
 
   private lastWork(taskId: string) {
@@ -613,7 +649,10 @@ export class Engine {
       ended = true;
       const close = () => {
         this.live.delete(runId);
-        try { this.finishRun(runId, live); } finally { finish(); }
+        try {
+          if (live.delta) this.opt.onDelta?.(runId, "");
+          this.finishRun(runId, live);
+        } finally { finish(); }
       };
       // L'agent est parti, mais un programme qu'il a lancé peut rester : attendre que le groupe soit vide.
       if (live.group) void this.halt(live).then(close); else close();
@@ -654,6 +693,7 @@ export class Engine {
 
     switch (m.t) {
       case "message": {
+        if (live.delta) this.opt.onDelta?.(runId, "");
         delete live.delta;
         // Seule la réponse finale compte, dans l'échange.
         if (run.role === "reply") return;
@@ -933,7 +973,7 @@ export class Engine {
     // Le demandeur reçoit exactement ce que le journal garde.
     if (live.reply) live.reply = redact(live.reply);
     if (outcome !== "done" || !live.reply) {
-      const why = live.result?.detail || "il s'est arrêté avant de répondre";
+      const why = redact(live.result?.detail || "il s'est arrêté avant de répondre");
       if (arbiter || x.turns.length) return this.askUser(x, `${run.agent.name} : ${why}`);
       return this.closeExchange(x, ENGINE, "failed", toAgent.failed(why), { text: why });
     }
@@ -1087,6 +1127,7 @@ export class Engine {
   /** Par défaut, attend la fin de l'action en cours. « force » coupe tout de suite. */
   async stop(actor: Actor, taskId: string, opts: { force?: boolean } = {}) {
     this.userOnly(actor);
+    if (this.isChecking(taskId)) return this.stopChecks(actor, taskId);
     const runId = this.task(taskId).activeRun;
     const live = runId ? this.live.get(runId) : undefined;
     if (!runId || !live) throw this.refuse("bad_state");
@@ -1107,14 +1148,15 @@ export class Engine {
   /** Ferme l'agent et tout ce qu'il a lancé. Avec un groupe, l'arrêt est confirmé par le système. */
   private halt(live: Live): Promise<void> {
     return live.halted ??= (async () => {
-      if (!live.group) return killTree(live.child);
-      await (await live.group).kill();
+      if (!live.group) killTree(live.child);
+      else {
+        const group = await live.group;
+        try { await group.kill(); } catch { await group.kill(); }
+      }
+      live.haltUnconfirmed = false;
     })().catch(() => {
       if (live.group) try { killTree(live.child); } catch { /* l'arrêt reste incertain */ }
-      // Un programme oublié pourrait encore écrire : le résultat ne doit pas être proposé à X.
-      if (!live.result || live.result.outcome === "done" || live.result.outcome === "stopped") {
-        live.result = { outcome: "failed", detail: "L'arrêt de tous les programmes de l'agent n'est pas confirmé" };
-      }
+      live.haltUnconfirmed = true;
       live.halted = undefined;
     });
   }
@@ -1137,6 +1179,10 @@ export class Engine {
   private finishRun(runId: string, live: Live) {
     const run = this.state.runs[runId]!;
     const workMs = Math.round(this.workMs(live));
+    // Un programme oublié pourrait encore écrire dans la copie.
+    if (live.haltUnconfirmed && (!live.result || live.result.outcome === "done" || live.result.outcome === "stopped")) {
+      live.result = { outcome: "failed", detail: "L'arrêt de tous les programmes de l'agent n'est pas confirmé" };
+    }
     const outcome = live.result?.outcome ?? "lost";
     if (run.role === "plan") {
       let detail = live.result?.detail ?? "";
@@ -1241,17 +1287,27 @@ export class Engine {
     this.ghosts = Object.values(this.state.runs).filter((r) => r.role === "reply" && r.ended?.outcome === "crash" && alive(r));
     this.record("engine.recovered", ENGINE, { runs: lost.map((r) => r.id), repaired: this.journal.repaired });
     for (const t of Object.values(this.state.tasks)) if (t.checking) {
-      this.record("check.ended", ENGINE, { taskId: t.id, checkId: t.checking, ok: null, code: null, detail: "Test interrompu : Relay s'est arrêté pendant ce test" });
+      const detail = "Relay s’est arrêté pendant la vérification. Relance le test pour reprendre.";
+      const checkId = t.checking;
+      const attempt = fs.existsSync(this.workspace(t.id)) ? this.checkAttempt(t) : undefined;
+      if (t.checkIsolation?.level !== "sonde") {
+        this.record("check.ended", ENGINE, { taskId: t.id, checkId, ok: null, code: null, detail });
+      }
+      if (t.checkIsolation) this.record("check.isolation", ENGINE, {
+        ...t.checkIsolation, taskId: t.id, checkId, level: "bloqué", reason: detail, interruptedAttempt: attempt,
+      });
+      if (attempt) this.attemptedChecks.set(t.id, attempt);
     }
-    const left = path.join(this.opt.dataDir, "essais");
     // Un ancien test encore ouvert peut retenir sa copie : elle sera retirée au prochain démarrage.
-    if (fs.existsSync(left)) for (const d of fs.readdirSync(left)) try { dropCheckCopy(path.join(left, d)); } catch { /* sans effet sur le travail */ }
+    for (const left of new Set([checksDir(this.opt.dataDir), path.join(this.opt.dataDir, "essais")])) if (fs.existsSync(left)) for (const d of fs.readdirSync(left)) try { dropCheckCopy(path.join(left, d)); } catch { /* sans effet sur le travail */ }
+    tidyChecksDir(this.opt.dataDir);
     // Travail fini mais pas vérifié : seule la vérification est relancée.
     for (const t of Object.values(this.state.tasks)) {
       if (t.state !== "to_verify" || this.restoring(t.id)) continue;
       try { this.verify(t.id); }
       catch (e) { console.error(`Vérification de la tâche ${t.id} impossible :`, e); }
     }
+    this.watchGhosts();
   }
 
   uncertainActions(taskId: string): Action[] {
@@ -1285,7 +1341,7 @@ export class Engine {
     const snap = snapshot(dir);
     let ok = true;
     for (const [i, p] of this.contract(t).proofs.entries()) {
-      // Un test exécute du code : il attend toujours l'accord de X.
+      // Les commandes passent par la copie jetable et sa sonde d’isolation.
       if (p.kind === "command") continue;
       if (p.kind === "manual") {
         this.addEvidence(taskId, ENGINE.name, "check", null, p.description, t.acceptedVersion, snap, { proofIndex: i });
@@ -1318,16 +1374,44 @@ export class Engine {
   isChecking(taskId: string) { return this.checking.has(taskId); }
   async checksSettled(taskId: string) { await this.checking.get(taskId)?.finished; }
 
-  /** X accepte ce lancement précis : la protection de ces programmes n'est pas vérifiée. Rend la main tout de suite. */
-  runChecks(actor: Actor, taskId: string) {
+  /** X lance les tests manuellement ou redemande un test isolé qui a échoué. */
+  runChecks(actor: Actor, taskId: string, withoutIsolation?: string) {
     const { t, checks } = this.checkable(actor, taskId);
     if (this.state.paused || this.closing) throw this.refuse("engine_paused");
-    if (this.contract(t).protection === "isolated") throw this.refuse("protection");
-    if (t.state === "failed") this.record("task.changed", actor, { taskId }, { taskId, to: "to_verify", reason: TEXTS.checks_again });
+    if (withoutIsolation !== undefined) {
+      if (this.contract(t).protection === "isolated") throw this.refuse("protection");
+      const retry = this.checksWithoutIsolation(t).find((c) => c.checkId === withoutIsolation);
+      if (!retry) throw this.refuse("stale");
+      this.startChecks(t, checks.filter((c) => c.index === retry.index), actor, true);
+    } else this.startChecks(t, checks, actor);
+  }
+
+  checksWithoutIsolation(t: Task) {
+    const pending = this.pendingChecks(t);
+    if (!pending.length || this.contract(t).protection === "isolated") return [];
+    const fresh = this.freshEvidence(t);
+    return pending.flatMap(({ index, proof }) => {
+      // Un test qui attend le réseau peut aussi finir par dépasser son délai, sans résultat.
+      const found = fresh.findLast((e) => e.kind === "check" && e.proofIndex === index);
+      if (!found || found.ok) return [];
+      const last = this.events.findLast((e) => e.type === "check.ended" && e.data.taskId === t.id
+        && e.data.index === index && e.data.contractVersion === t.acceptedVersion);
+      return last?.data.level === "isolé" && !last.data.ok && !last.data.stopped ? [{ index, checkId: last.data.checkId as string, label: proof.label }] : [];
+    });
+  }
+
+  private checkAddress() { return this.opt.checkAddress?.() ?? PROBE_ADDRESS; }
+  private checkAttempt(t: Task) {
+    return JSON.stringify([this.checkAddress(), this.seen(t.id), this.lastWork(t.id)?.run.id]);
+  }
+
+  private startChecks(t: Task, checks: { index: number; proof: CommandProof }[], actor: Actor, withoutIsolation = false) {
+    const address = this.checkAddress(), automatic = actor.kind === "engine";
+    const attempt = this.checkAttempt(t);
+    this.attemptedChecks.set(t.id, attempt);
     const abort = new AbortController();
-    // Le premier test part après l'enregistrement ci-dessous.
-    const finished = Promise.resolve().then(() => this.doChecks(t, checks, abort.signal)).catch((e) => console.error(e));
-    this.checking.set(taskId, { abort, finished });
+    const finished = Promise.resolve().then(() => this.doChecks(t, checks, actor, address, attempt, abort.signal, withoutIsolation)).catch((e) => console.error(e));
+    this.checking.set(t.id, { abort, finished, automatic });
   }
 
   /** X décide sans ces tests. Ils restent affichés « non testé ». */
@@ -1359,35 +1443,74 @@ export class Engine {
     return { t, checks };
   }
 
-  private async doChecks(t: Task, checks: { index: number; proof: CommandProof }[], signal: AbortSignal) {
+  private async doChecks(
+    t: Task, checks: { index: number; proof: CommandProof }[], actor: Actor, address: string, attempt: string,
+    signal: AbortSignal, withoutIsolation: boolean,
+  ) {
     const taskId = t.id, dir = this.workspace(taskId);
+    const normal = this.opt.checkLauncher ?? launcher(this.opt.attach);
+    const required = this.contract(t).protection === "isolated";
     let failed = false;
     try {
       for (const { index, proof } of checks) {
         if (signal.aborted) break;
-        const checkId = randomUUID(), copy = path.join(this.opt.dataDir, "essais", checkId);
+        const checkId = randomUUID(), copy = path.join(checksDir(this.opt.dataDir), checkId);
         const { label } = proof, snap = snapshot(dir);
-        this.record("check.started", USER, { taskId, checkId, index, label, contractVersion: t.acceptedVersion });
-        let r: { ok: boolean | null; code: number | null; durationMs: number; output: string; detail: string };
+        const data = { taskId, checkId, index, label, contractVersion: t.acceptedVersion, address };
+        const isolation = (level: CheckIsolation["level"], reason: string) => this.record("check.isolation", ENGINE, {
+          ...data, level, reason, ...(signal.aborted ? { interruptedAttempt: attempt } : {}),
+        });
+        let ran = false;
         try {
+          isolation("sonde", withoutIsolation ? "Relance demandée sans isolation." : "Vérification de l’isolation en cours.");
+          signal.throwIfAborted();
           checkCopy(dir, this.opt.projectDir, copy);
-          r = await runCheck(proof, { workspace: copy, launch: launcher(this.opt.attach), signal, disposable: true });
+          const verdict = withoutIsolation ? { reason: "Relance sans isolation demandée par X." }
+            : await probeCheckIsolation(proof, copy, address, signal, normal, this.opt.openCheckSandbox);
+          signal.throwIfAborted();
+          if (address !== this.checkAddress()) {
+            isolation("bloqué", "L’adresse d’essai a changé pendant la vérification.");
+            break;
+          }
+          if (!verdict.launch && (required || actor.kind === "engine")) {
+            isolation("bloqué", `${verdict.reason} ${required ? "Ce contrat exige l’isolation." : "À toi de lancer ce test sans isolation."}`);
+            continue;
+          }
+          const level = verdict.launch ? "isolé" : "sans isolation";
+          isolation(level, verdict.reason);
+          signal.throwIfAborted();
+          if (t.state === "failed") this.record("task.changed", actor, { taskId }, { taskId, to: "to_verify", reason: TEXTS.checks_again });
+          this.record("check.started", actor, { ...data, level, reason: verdict.reason });
+          ran = true;
+          let r = await runCheck(proof, { workspace: copy, launch: verdict.launch ?? normal, signal, disposable: true, isolated: !!verdict.launch });
           if (fingerprint(snapshot(dir)) !== fingerprint(snap)) r = { ...r, ok: null, detail: "La copie de la tâche a changé pendant ce test, son résultat ne compte pas." };
+          const output = r.output.trim().slice(-4000);
+          const detail = `${level}. ${verdict.reason} ${r.detail}`;
+          this.record("check.ended", ENGINE, { ...data, level, reason: verdict.reason, ok: r.ok, code: r.code, durationMs: r.durationMs, detail, output, ...(signal.aborted ? { stopped: true } : {}) });
+          if (signal.aborted) {
+            this.addEvidence(taskId, ENGINE.name, "check", null, `${label} : ${detail}`, t.acceptedVersion, snap, { proofIndex: index });
+            isolation("bloqué", "Vérification arrêtée.");
+          } else {
+            this.addEvidence(taskId, ENGINE.name, "check", r.ok, `${label} : ${detail}${r.ok === false && output ? `\n${output.slice(-1500)}` : ""}`, t.acceptedVersion, snap, { proofIndex: index });
+            failed ||= r.ok === false;
+          }
         } catch (e: any) {
-          r = { ok: null, code: null, durationMs: 0, output: "", detail: `Ce test n'a pas pu être lancé : ${e.message}` };
+          const reason = signal.aborted ? "Vérification arrêtée." : `Vérification impossible. ${e.message}`;
+          if (ran) this.record("check.ended", ENGINE, { ...data, ok: null, code: null, detail: reason });
+          if (!ran || signal.aborted) isolation("bloqué", reason);
+          break;
+        } finally {
+          try { dropCheckCopy(copy); tidyChecksDir(this.opt.dataDir); } catch {
+            isolation("bloqué", "La copie jetable n’a pas pu être retirée. Relay réessaiera à la réouverture.");
+          }
         }
-        try { dropCheckCopy(copy); } catch { /* retirée au prochain démarrage */ }
-        const output = r.output.trim().slice(-4000);
-        this.record("check.ended", ENGINE, { taskId, checkId, index, label, ok: r.ok, code: r.code, durationMs: r.durationMs, detail: r.detail, output });
-        this.addEvidence(taskId, ENGINE.name, "check", r.ok, `${label} : ${r.detail}${r.ok === false && output ? `\n${output.slice(-1500)}` : ""}`, t.acceptedVersion, snap, { proofIndex: index });
-        failed ||= r.ok === false;
       }
     } finally {
       this.checking.delete(taskId);
     }
     if (failed) this.record("task.changed", ENGINE, { taskId }, { taskId, to: "failed", reason: TEXTS.check_failed });
-    else this.conclude(taskId);
-    this.opt.onChecks?.();
+    else if (!signal.aborted && t.state === "to_verify") this.conclude(taskId);
+    if (!this.closing) this.opt.onChecks?.();
   }
 
   /** Chaque preuve du contrat, avec son dernier résultat. */
@@ -1473,6 +1596,7 @@ export class Engine {
     if (t.applied && !t.applied.done && t.applied.files.some((f) => fileHash(path.join(this.opt.projectDir, f.path)) !== f.before)) {
       throw new Refused("bad_state", "Une écriture dans le projet n'est pas finie : approuve encore pour la terminer.");
     }
+    if (t.applied && !t.applied.done) clearWriteReceipts(this.opt.projectDir, this.backupDir(taskId), t.applied.files);
     const dir = this.workspace(taskId);
     if (fs.existsSync(dir)) fs.renameSync(dir, `${dir}.ancienne-${Date.now()}`);
     this.record("workspace.reset", actor, { taskId }, { taskId, to: "ready", reason: TEXTS.restarted });

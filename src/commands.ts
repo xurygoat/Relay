@@ -361,6 +361,7 @@ export const EXCLUDED: Readonly<Record<string, string>> = {
   commitPreview: "lecture seule, la carte du commit montre déjà cet aperçu",
   confirmCard: CARD, refuseCard: CARD,
   exchangeAllow: EXCHANGE, exchangeAnswer: EXCHANGE, exchangeCap: EXCHANGE, exchangeStop: EXCHANGE, handoverAccept: EXCHANGE, handoverRefuse: EXCHANGE,
+  runCheckWithoutIsolation: "X seul peut lancer un test hors de l'isolation",
   tell: "X écrit lui-même à l'agent, sans passer par Atlas",
   points: "lecture seule, les points sont déjà donnés à Atlas", memory: READ, timeline: READ, history: READ, measures: READ,
   fileList: READ, fileFind: READ, fileSearch: READ, fileRead: READ,

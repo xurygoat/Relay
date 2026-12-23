@@ -29,7 +29,6 @@ export type ResultatMemoire =
 interface Ligne {
   brut: Buffer;
   fin: Buffer;
-  texte: string;
   entree?: EntreeMemoire;
 }
 
@@ -39,6 +38,24 @@ const chaine = '("(?:[^"\\\\]|\\\\.)*")';
 const format = new RegExp(`^- ([a-f0-9]{8}) \\| (décision|fait) \\| (\\S+) \\| ${chaine} \\| ${chaine}(?![\\s\\S])`);
 const versionDe = (fichier?: Buffer) =>
   fichier === undefined ? "absent" : createHash("sha256").update(fichier).digest("hex");
+
+function masquerLignes(texte: string): (string | undefined)[] {
+  const masquees = redact(texte).split(/\r?\n/);
+  if (masquees.length === texte.split("\n").length) return masquees;
+
+  // Les repères sont des espaces pour laisser le masquage reconnaître les secrets entre deux lignes.
+  let marque = "\u2000";
+  while (texte.includes(marque)) marque += marque;
+  let numero = 0;
+  const repere = () => marque + (numero++).toString(2).replace(/[01]/g, (bit) => bit === "0" ? "\u2001" : "\u2002") + marque;
+  const balise = new RegExp("^" + marque + "([\u2001\u2002]+)" + marque);
+  const lignes: (string | undefined)[] = [];
+  for (const ligne of redact(repere() + texte.replace(/\n/g, () => "\n" + repere())).split(/\r?\n/)) {
+    const m = balise.exec(ligne);
+    if (m) lignes[parseInt(m[1]!.replace(/\u2001/g, "0").replace(/\u2002/g, "1"), 2)] = ligne.slice(m[0].length);
+  }
+  return lignes;
+}
 
 function estVerrou(e: unknown): boolean {
   const code = (e as NodeJS.ErrnoException | undefined)?.code;
@@ -212,6 +229,7 @@ export class Memoire {
     this.verifierChemin();
     const reprise = this.statFichier(this.reprise);
     const temporaire = this.statFichier(this.temporaire);
+    let conflit = false;
     if (reprise) {
       if (!this.statFichier(this.file)) lierSansRemplacer(this.reprise, this.file);
       const principal = this.statFichier(this.file);
@@ -221,14 +239,16 @@ export class Memoire {
       } else if (archiverSiOccupe || memeFichier(principal, temporaire)) {
         if (version !== undefined && versionDe(this.lireFichier(this.reprise)) !== version) {
           this.archiver(this.reprise);
+          conflit = true;
         } else {
-          // Un éditeur peut encore écrire dans le fichier déplacé, même après ce contrôle.
           if (this.statFichier(this.sauvegarde)) this.archiver(this.sauvegarde);
           fs.renameSync(this.reprise, this.sauvegarde);
+          conflit = version !== undefined && versionDe(this.lireFichier(this.sauvegarde)) !== version;
         }
       }
     }
     if (temporaire) fs.unlinkSync(this.temporaire);
+    return conflit;
   }
 
   private decoder(fichier: Buffer | undefined, version = versionDe(fichier)) {
@@ -244,16 +264,18 @@ export class Memoire {
       const texte = brut.toString("utf8");
       const entree = Buffer.from(texte).equals(brut) ? lireEntree(texte) : undefined;
       if (entree) comptes.set(entree.id, (comptes.get(entree.id) ?? 0) + 1);
-      lignes.push({ brut, fin: contenu.subarray(coupe, fin), texte, entree });
+      lignes.push({ brut, fin: contenu.subarray(coupe, fin), entree });
       debut = fin;
     }
     const vue: VueMemoire = { version, entrees: [], anomalies: [] };
+    const masquees = masquerLignes(contenu.subarray(bom.length).toString("utf8"));
     for (const [i, ligne] of lignes.entries()) {
       if (ligne.entree && comptes.get(ligne.entree.id) === 1) {
-        vue.entrees.push(redact(ligne.entree));
+        if (masquees[i] !== undefined) vue.entrees.push(redact(ligne.entree));
       } else {
         ligne.entree = undefined;
-        if (ligne.texte.trim()) vue.anomalies.push({ ligne: i + 1, texte: redact(ligne.texte) });
+        const masque = masquees[i];
+        if (masque?.trim()) vue.anomalies.push({ ligne: i + 1, texte: masque });
       }
     }
     return { vue, bom, lignes, comptes };
@@ -286,7 +308,7 @@ export class Memoire {
       const derniere = lignes.at(-1);
       if (derniere && !derniere.fin.length) derniere.fin = fin;
       const brut = encoder(saisie);
-      lignes.push({ brut, fin, texte: "" });
+      lignes.push({ brut, fin });
     }
     const contenu = Buffer.concat([bom, ...lignes.flatMap((ligne) => [ligne.brut, ligne.fin])]);
     const installe = this.remplacer(version, contenu);
@@ -299,6 +321,7 @@ export class Memoire {
     const fd = fs.openSync(this.temporaire, "wx");
     let installe = false;
     let archiverSiOccupe = false;
+    let conflit = false;
     try {
       try {
         fs.writeFileSync(fd, contenu);
@@ -320,14 +343,14 @@ export class Memoire {
       // Le lien installe les octets déjà synchronisés sans remplacer un fichier arrivé entre-temps.
       installe = lierSansRemplacer(this.temporaire, this.file);
       archiverSiOccupe = !installe;
-      return installe;
     } finally {
       try {
-        this.recuperer(archiverSiOccupe, version);
+        conflit = this.recuperer(archiverSiOccupe, version);
       } catch (e) {
         // Après l’installation, la reprise réessaiera le rangement si un fichier est verrouillé.
         if (!installe || !estVerrou(e)) throw e;
       }
     }
+    return installe && !conflit;
   }
 }

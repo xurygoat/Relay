@@ -104,7 +104,8 @@ test("une écriture après le contrôle de la capture survit à la sauvegarde su
     if (de.endsWith(".tmp")) fs.writeFileSync(memoire.file + ".reprise", externe);
     lier(de, vers);
   });
-  succes(memoire.corriger(avant.version, "abcdef01", { type: "fait", texte: "Version Relay" }));
+  // La version de X a été rangée : Relay le dit au lieu d'annoncer un succès.
+  assert.equal(memoire.corriger(avant.version, "abcdef01", { type: "fait", texte: "Version Relay" }).ok, false);
   ecriture.mock.restore();
 
   const rouverte = new Memoire(donnees, projet);

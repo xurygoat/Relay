@@ -12,6 +12,7 @@ import { findFiles, listDir, readFile, searchText } from "./files.ts";
 import { causes, exportText, history, taskStory, type Filtres } from "./history.ts";
 import { findChecks } from "./find-checks.ts";
 import { parseCommand } from "./checks.ts";
+import { openIsolatedLaunch } from "./isolated-launch.ts";
 import { compareScans, scanProject, type Scan } from "./project-changes.ts";
 import { ComputerSampler } from "./measures.ts";
 import { readDisplay, saveDisplay } from "./display.ts";
@@ -172,7 +173,11 @@ export class App {
       e = Engine.open({
         dataDir: this.dataDir(id), projectDir: p.dir, adapters: this.adapters,
         // Sous Linux, le groupe de processus de l'agent suffit pour le développement.
-        ...(process.platform === "win32" ? { attach: (pid: number, at: number) => this.attach(pid, at) } : {}),
+        ...(process.platform === "win32" ? {
+          attach: (pid: number, at: number) => this.attach(pid, at),
+          openCheckSandbox: async () => openIsolatedLaunch(await (this.jobs ??= openJobs()), this.root),
+        } : {}),
+        checkAddress: () => this.config.address ?? PROBE_ADDRESS,
         ...(movedFrom ? { movedFrom } : {}),
         onIntent: (raw) => void this.propose(id, raw),
         assign: (name, c) => { const team = this.team(id), r = team.roles.find((x) => x.name === name && x.kind === "work"); return r ? assign(team, c, r.id) : c; },
@@ -193,7 +198,7 @@ export class App {
     clearInterval(this.clock);
     this.sampler?.close();
     for (const p of this.config.projects) this.closeTerminals(p.id);
-    for (const e of this.engines.values()) await (await e.catch(() => null))?.close();
+    await Promise.all([...this.engines.values()].map(async (e) => (await e.catch(() => null))?.close()));
     await this.jobs?.then((j) => j.close()).catch(() => {});
   }
 
@@ -275,7 +280,8 @@ export class App {
   }
 
   private showCard(id: string, e: Engine, raw: unknown, by: string) {
-    const view = this.commandView(id, e), card = confirmation(parseIntent(redact(raw), view), view);
+    const view = this.commandView(id, e), intent = parseIntent(redact(raw), view);
+    const card = confirmation(intent.name === "approve" ? parseIntent({ name: "diff", args: intent.args }, view) : intent, view);
     this.cards.set(id, { id: randomUUID(), by, card, key: this.cardKey(e, card, view) });
     this.notify({ t: "change", project: id });
   }
@@ -407,10 +413,11 @@ export class App {
     if (id !== undefined && !this.known(id)) throw new Refused("unknown_task", "Projet inconnu");
     const address = (value as { adresse?: unknown } | null)?.adresse;
     if (id === undefined && address !== undefined) {
-      if (typeof address !== "string" || !isAddress(address)) throw new Refused("incomplete", `L'adresse d'essai doit avoir la forme ${PROBE_ADDRESS}`);
+      if (typeof address !== "string" || (address !== "" && !isAddress(address))) throw new Refused("incomplete", `L'adresse d'essai doit avoir la forme ${PROBE_ADDRESS}`);
       this.config.address = address;
       this.save();
       this.useAddress();
+      for (const id of this.engines.keys()) void this.tick(id);
     }
     ecrirePreferences(this.root, value, id);
     this.notify({ t: "change" });
@@ -438,13 +445,14 @@ export class App {
 
   async act(id: string, name: string, a: any, signal?: AbortSignal): Promise<unknown> {
     const e = await this.engine(id);
-    // Deux projets peuvent avoir chacun une tâche T1 : l'accord vaut seulement pour les changements que X a lus.
-    const vu = name === "approve" && this.seen(id, e, String(a.task ?? ""));
-    if (vu && a.vu !== vu) throw new Refused("stale", "Ces changements ne sont plus ceux que tu as lus. Ouvre-les à nouveau.");
     return this.run(id, e, name, a, signal);
   }
 
-  private seen(id: string, e: Engine, task: string) { return e.state.tasks[task]?.state === "awaiting_approval" ? `${id}:${task}:${e.seen(task)}` : undefined; }
+  private seen(id: string, e: Engine, task: string) {
+    if (e.state.tasks[task]?.state !== "awaiting_approval") return;
+    const changes = createHash("sha256").update(JSON.stringify(e.changes(task))).digest("hex");
+    return `${id}:${task}:${e.seen(task)}:${changes}`;
+  }
 
   private async run(id: string, e: Engine, name: string, a: any, signal?: AbortSignal): Promise<unknown> {
     const dir = e.state.projectDir;
@@ -498,9 +506,15 @@ export class App {
       case "resolve": e.resolveUncertain(USER, task, a.answers ?? {}, { programClosed: a.programClosed === true }); return;
       case "verify": e.verify(task); return;
       case "runChecks": e.runChecks(USER, task); return;
+      case "runCheckWithoutIsolation": e.runChecks(USER, task, String(a.checkId ?? "")); return;
       case "skipChecks": e.skipChecks(USER, task); return;
       case "stopChecks": await e.stopChecks(USER, task); return;
-      case "approve": e.approve(USER, task); return;
+      case "approve": {
+        const vu = this.seen(id, e, task);
+        if (vu && a.vu !== vu) throw new Refused("stale", "Ces changements ne sont plus ceux que tu as lus. Ouvre-les à nouveau.");
+        e.approve(USER, task);
+        return;
+      }
       case "reject": {
         if (!String(a.comment ?? "").trim()) throw new Refused("incomplete", "Écris ce qu'il faut corriger");
         e.reject(USER, task, String(a.comment).trim().slice(0, 5000));
@@ -646,6 +660,8 @@ export class App {
         tests: c.proofs.flatMap((p) => p.kind === "command" ? [p.label] : []),
         isolated: c.protection === "isolated", protection: run && { ok: run.protectionVerified, detail: run.protectionDetail ?? "" },
         checking: e.isChecking(t.id), checks: e.pendingChecks(t).map((x) => x.proof.label),
+        checkIsolation: t.checkIsolation?.contractVersion === t.acceptedVersion ? t.checkIsolation : undefined,
+        checksWithoutIsolation: e.isChecking(t.id) ? [] : e.checksWithoutIsolation(t),
         review: t.evidence.filter((x) => x.kind === "review").at(-1),
         tell: e.tellable(t.id), exchange: exchanges.get(t.id) ?? null, talks: s.exchangeCap - e.talksLeft(t.id), handover: t.state === "paused" && t.handover?.status === "proposed" ? t.handover : null,
         uncertain: e.uncertainActions(t.id).map((a) => ({ id: a.id, kind: a.request.kind, target: a.request.target })),
@@ -698,9 +714,10 @@ export class App {
       }
       case "action.answered": return line("note", `Tu as ${d.allow ? "accepté" : "refusé"}`);
       case "evidence.added": return d.evidence.kind === "review" ? line("agent", d.evidence.ok ? `Vérification positive : ${d.evidence.detail}` : `À corriger : ${d.evidence.detail}`) : [];
+      case "check.isolation": return d.level === "bloqué" ? line("alert", `${d.label}. ${d.reason}`) : [];
       case "check.ended": {
         const s = d.durationMs === undefined ? "" : ` en ${Math.max(1, Math.round(d.durationMs / 1000))} s`;
-        return d.ok === true ? line("done", `Test réussi${s} : ${d.label}`) : line("alert", `${d.ok === false ? `Test raté${s}` : "Pas de résultat"} : ${d.label ?? d.taskId}. ${d.detail}`);
+        return d.ok === true ? line("done", `Test réussi${s} : ${d.label}${d.level ? `. ${d.level}. ${d.reason}` : ""}`) : line("alert", `${d.ok === false ? `Test raté${s}` : "Pas de résultat"} : ${d.label ?? d.taskId}. ${d.detail}`);
       }
       case "run.ended":
         if (e.state.runs[d.runId]?.role === "reply") return [];
@@ -777,7 +794,7 @@ function inGit(dir: string): boolean {
   }
 }
 
-/** Commandes de test trouvées dans le projet. Rien n'est lancé : X les accepte avec le plan, puis les lance d'un clic. */
+/** Commandes de test trouvées dans le projet, à accepter dans le plan. */
 function projectTests(dir: string): string[] {
   return findChecks(dir).map((c) => [c.file, ...c.args].join(" ")).filter((c) => { try { parseCommand(c); return true; } catch { return false; } });
 }

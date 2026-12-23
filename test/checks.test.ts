@@ -7,7 +7,7 @@ import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";
 import { PassThrough } from "node:stream";
 import { ATLAS, USER, type Engine } from "../src/engine.ts";
-import { checkCopy, dropCheckCopy, launcher, parseCommand } from "../src/checks.ts";
+import { checkCopy, checksDir, dropCheckCopy, launcher, parseCommand } from "../src/checks.ts";
 import { editPlan, toContracts } from "../src/plan.ts";
 import { openJobs, type Jobs } from "../src/job.ts";
 import type { Contract } from "../src/types.ts";
@@ -54,6 +54,7 @@ test("rien ne part sans X, même en automatique, puis une réussite permet la va
   const { e, id } = await worked(base, `${AFTER}; require("outil"); require("fs").writeFileSync("sortie.txt", "x")`);
   assert.equal(e.state.tasks[id]!.state, "to_verify");
   await e.runReady();
+  await e.checksSettled(id); // sans isolation prouvée, Relay s'arrête après la sonde
   assert.ok(!events(base).some((x) => x.type === "check.started"));
   assert.throws(() => e.runChecks(ATLAS, id), /Seul X/);
   assert.throws(() => e.approve(USER, id), /Impossible/);
@@ -65,7 +66,7 @@ test("rien ne part sans X, même en automatique, puis une réussite permet la va
   assert.equal(e.state.tasks[id]!.state, "awaiting_approval");
   assert.deepEqual(e.proofs(id).map((p) => p.status), ["réussi", "réussi"]);
   assert.ok(!fs.existsSync(path.join(e.workspace(id), "sortie.txt")), "la copie de la tâche reste propre");
-  assert.deepEqual(fs.readdirSync(path.join(base, "donnees/essais")), []);
+  assert.ok(!fs.existsSync(checksDir(path.join(base, "donnees"))) || !fs.readdirSync(checksDir(path.join(base, "donnees"))).length);
   assert.ok(fs.existsSync(path.join(base, "projet/node_modules/outil/index.js")), "les dépendances de X sont intactes");
 
   fs.writeFileSync(path.join(e.workspace(id), "src/a.txt"), "après et modifié");
@@ -127,18 +128,18 @@ test("l'arrêt d'un test est réessayé après un échec, une fois à la fois", 
   let attempts = 0;
   const launch = launcher(async () => ({
     count: async () => 0,
-    async kill() { if (++attempts === 1) throw new Error("groupe encore actif"); },
+    async kill() { if (++attempts <= 2) throw new Error("groupe encore actif"); },
   }));
   const { stop } = launch("node", [], { cwd: import.meta.dirname, env: {} });
   const first = stop();
   assert.equal(stop(), first);
   await assert.rejects(first, /groupe encore actif/);
-  assert.equal(attempts, 1);
+  assert.equal(attempts, 2, "chaque arrêt fait deux essais");
   const retry = stop();
   assert.equal(stop(), retry);
   await retry;
   await stop();
-  assert.equal(attempts, 2);
+  assert.equal(attempts, 3);
 });
 
 test("sans groupe fermé, le test n'est pas lancé", async () => {

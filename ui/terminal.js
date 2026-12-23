@@ -448,7 +448,8 @@ export function monter(racine, { ouvrir, envoyer, redimensionner, fermer, change
   fenetre.addEventListener("pointerdown", () => { selection = ""; });
   document.addEventListener("selectionchange", retenirSelection);
   let sortie = false;
-  fenetre.addEventListener("blur", () => { sortie = false; });
+  let morte = 0; // 1 après une touche morte, 2 quand le navigateur compose la lettre suivante
+  fenetre.addEventListener("blur", () => { sortie = false; morte = 0; });
   fenetre.addEventListener("keydown", (e) => {
     const s = active;
     const sortir = sortie && e.key === "Tab" && !e.altKey && !e.ctrlKey;
@@ -459,11 +460,23 @@ export function monter(racine, { ouvrir, envoyer, redimensionner, fermer, change
       if (key === "v" || (key === "c" && selectionLocale())) return;
       if (key === "f") { e.preventDefault(); recherche.focus(); return; }
     }
+    // Touche morte (^, ¨, ~ ou `) : le navigateur compose la lettre suivante et la donne à « keypress ».
+    if (e.key === "Dead") { morte = 1; return; }
+    if (morte && ["Shift", "AltGraph", "Control", "Alt", "CapsLock"].includes(e.key)) return;
+    const raccourci = (e.ctrlKey || e.altKey || e.metaKey) && !e.getModifierState("AltGraph");
+    morte = morte === 1 && [...e.key].length === 1 && !raccourci ? 2 : 0;
+    if (morte) return;
     const texte = touche(e, s.ecran.application, s.ecran.pave);
     if (!texte) return;
     e.preventDefault();
     sortie = e.key === "Escape" && !e.altKey && !e.ctrlKey && !e.metaKey;
     versMoteur(s, () => envoyer(s.id, texte));
+  });
+  fenetre.addEventListener("keypress", (e) => {
+    const s = active;
+    if (morte !== 2 || [...e.key].length !== 1 || s?.etat !== "actif" || s.fermeture) return;
+    e.preventDefault();
+    versMoteur(s, () => envoyer(s.id, e.key));
   });
   fenetre.addEventListener("paste", (e) => {
     const s = active;

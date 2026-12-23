@@ -72,9 +72,10 @@ test("un plan sans mention respecte les droits du rôle par défaut et donne la 
 
 test("un plan sans mention utilise le nom et l’outil configurés pour le rôle par défaut", async (t) => {
   const { app, id, e } = await projet(t);
+  const { outil: _, ...libre } = plan.taches[0]!; // Atlas n'a pas choisi d'outil
   e["atlasTools"] = app["tools"]();
   await app.act(id, "teamUpdate", { id: "nova", role: { ...nova, rights: ["write", "test"], model: "choisi" } });
-  e["receivePlan"](run, { taches: [{ ...plan.taches[0], risquee: true }] });
+  e["receivePlan"](run, { taches: [{ ...libre, risquee: true }] });
   const draft = e.state.tasks.T1!.contracts[0]!;
   assert.deepEqual(draft.agent, { name: "Aurore", tool: "codex", model: "choisi", teamRoleId: "nova" });
   assert.deepEqual(draft.rights, ["write"]);
@@ -82,7 +83,7 @@ test("un plan sans mention utilise le nom et l’outil configurés pour le rôle
   await app.act(id, "editPlanTask", { plan: e.state.plans[0]!.id, task: "T1", change: { risky: false } });
   assert.deepEqual(e.state.tasks.T1!.contracts.at(-1)!.agent, draft.agent);
   await app.act(id, "teamUpdate", { id: "nova", role: { ...nova, tool: null, rights: ["write"] } });
-  assert.throws(() => e["receivePlan"](run, plan), /Aurore.*disponible.*Équipe/);
+  assert.throws(() => e["receivePlan"](run, { taches: [libre] }), /Aurore.*disponible.*Équipe/);
   assert.equal(e.state.plans[0]!.decided, undefined);
 });
 
@@ -125,6 +126,8 @@ test("un accord ne vaut que pour le projet, la tâche et les fichiers que X a lu
     const task = ready(e);
     for (const to of ["running", "to_verify", "awaiting_approval"] as const) e["record"]("task.changed", USER, { taskId: task }, { taskId: task, to, reason: "Essai" });
     fs.mkdirSync(e.workspace(task), { recursive: true });
+    fs.mkdirSync(path.dirname(e["baseFile"](task)), { recursive: true });
+    fs.writeFileSync(e["baseFile"](task), "{}");
     seen.push((app as any).seen(id, e, task));
   }
   assert.notEqual(seen[0], seen[1]);
