@@ -1,9 +1,9 @@
-import type { EventRecord, State, Task } from "./types.ts";
+import type { Contract, EventRecord, State, Task } from "./types.ts";
 import { canMove } from "./states.ts";
 
 export const emptyState = (): State => ({
-  projectDir: "", mode: "manual", paused: false, cap: { launches: 20, workMs: 60 * 60_000 },
-  tasks: {}, runs: {}, actions: {}, tokens: {},
+  projectDir: "", mode: "manual", paused: false, cap: { launches: 30, workMs: 2 * 60 * 60_000 },
+  tasks: {}, runs: {}, actions: {}, tokens: {}, quotas: {}, plans: [],
 });
 
 /** L'état est toujours recalculé à partir du journal : même code en direct et à la reprise. */
@@ -14,6 +14,12 @@ export function apply(s: State, e: EventRecord): void {
     if (!t) throw new Error(`Événement ${e.seq} : tâche inconnue`);
     return t;
   };
+  const newTask = (id: string, contract: Contract, reason: string) => {
+    s.tasks[id] = {
+      id, state: "draft", reason, contracts: [contract],
+      acceptedVersion: 0, evidence: [], comments: [], failures: 0, sessions: {},
+    };
+  };
   if (d.runId && s.runs[d.runId]) s.runs[d.runId]!.lastEventAt = e.time;
 
   switch (e.type) {
@@ -22,28 +28,32 @@ export function apply(s: State, e: EventRecord): void {
     case "settings.pause": s.paused = d.paused; break;
     case "settings.cap": s.cap = d.cap; break;
     case "task.created":
-      s.tasks[d.taskId] = {
-        id: d.taskId, state: "draft", reason: d.reason, contracts: [d.contract],
-        acceptedVersion: 0, evidence: [], comments: [], failures: 0,
-      };
+      newTask(d.taskId, d.contract, d.reason);
       break;
+    case "plan.proposed":
+      for (const t of d.tasks) newTask(t.taskId, t.contract, d.reason);
+      s.plans.push({ id: d.planId, request: d.request, summary: d.summary, taskIds: d.tasks.map((t: any) => t.taskId) });
+      break;
+    case "plan.decided": s.plans.find((p) => p.id === d.planId)!.decided = d.decision; break;
     case "contract.proposed": task().contracts.push(d.contract); break;
     case "contract.accepted": { const t = task(); t.acceptedVersion = d.version; t.failures = 0; break; }
     case "launch.refused": task().lastRefusal = d.code; break;
     case "run.starting": {
-      const t = task();
       s.runs[d.runId] = {
         id: d.runId, taskId: d.taskId, role: d.role, agent: d.agent, contractVersion: d.contractVersion,
         protectionVerified: d.protectionVerified, startedAt: e.time, lastEventAt: e.time,
       };
+      if (d.role === "plan") { s.atlasRun = d.runId; break; }
+      const t = task();
       t.activeRun = d.runId;
       delete t.lastRefusal;
       break;
     }
     case "run.spawned": s.runs[d.runId]!.pid = d.pid; break;
     case "run.ended": {
-      const t = task();
       s.runs[d.runId]!.ended = { outcome: d.outcome, workMs: d.workMs, workMsIsMinimum: d.workMsIsMinimum };
+      if (s.runs[d.runId]!.role === "plan") { delete s.atlasRun; break; }
+      const t = task();
       delete t.activeRun;
       if (d.outcome === "lost") t.failures++;
       break;
@@ -64,11 +74,20 @@ export function apply(s: State, e: EventRecord): void {
     case "action.finished": s.actions[d.actionId]!.status = d.ok ? "done" : "failed"; break;
     case "action.reconciled": { const a = s.actions[d.actionId]!; a.status = d.status; a.reason = d.reason; break; }
     case "evidence.added": task().evidence.push(d.evidence); break;
-    case "result.approved": task().approvedFingerprint = d.fingerprint; break;
+    case "result.approved": { const t = task(); t.approvedFingerprint = d.fingerprint; if (t.applied) t.applied.done = true; break; }
     case "result.rejected": { const t = task(); t.comments.push(d.comment); t.failures = 0; break; }
     case "usage.reported": s.tokens[d.runId] = d.tokens; break;
+    case "quota.reported": s.quotas[d.tool] = d.quota; break;
+    case "run.session":
+      if (s.runs[d.runId]!.role === "plan") s.atlasSession = d.session;
+      else task().sessions[s.runs[d.runId]!.role] = d.session;
+      break;
+    case "workspace.reset": { const t = task(); t.sessions = {}; delete t.applied; break; }
+    case "apply.started": task().applied = { files: d.files }; break;
+    case "apply.undone": task().undone = true; break;
     // Gardés pour l'historique, sans effet sur l'état.
-    case "engine.recovered": case "agent.message": case "task.changed": break;
+    case "engine.recovered": case "agent.message": case "agent.activity":
+    case "chat.message": case "task.changed": case "apply.failed": break;
     default: throw new Error(`Événement inconnu : ${e.type}`);
   }
 

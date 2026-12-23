@@ -1,24 +1,41 @@
 import type { AgentRef, Contract, Role } from "./types.ts";
 
+/** Un outil prêt à travailler. */
+export interface ToolInfo { tool: string; label: string; model?: string }
+
 export interface LaunchContext {
   taskId: string;
   role: Role;
   agent: AgentRef;
-  contract: Contract;
+  /** Absent pour le rôle « plan ». */
+  contract?: Contract;
   workspace: string;
   /** Actions déjà faites pendant les lancements précédents. */
   done: { kind: string; target: string }[];
   comments: string[];
+  /** Session à continuer, si l'outil en avait donné une. */
+  session?: string;
+  /** Résultats des tâches dont celle-ci dépend. */
+  handoffs?: { taskId: string; objective: string; summary: string; files: string[] }[];
+  /** Outils qu'Atlas peut choisir, pour le rôle « plan ». */
+  tools?: ToolInfo[];
+  /** Demande de X, pour le rôle « plan ». */
+  request?: string;
+  /** Changements à relire, pour le rôle « review ». */
+  diff?: string;
 }
 
 /**
  * Lien avec un outil. Le programme parle en lignes JSON :
- *   agent vers moteur : message, request, finished, usage, propose_contract, verdict, done, failed
+ *   agent vers moteur : message, delta, activity, session, request, finished, usage, quota,
+ *                       propose_contract, plan, verdict, done, failed
  *   moteur vers agent : start, answer
  * Le moteur envoie « start » seulement après avoir noté le programme dans le journal.
  */
 export interface Adapter {
   command(): { file: string; args: string[] };
+  /** Variables de X nécessaires à l'outil, par exemple pour retrouver sa connexion. */
+  env?: Record<string, string>;
   /** Données propres à l'outil, ajoutées au message « start ». */
   extra(ctx: LaunchContext): Record<string, unknown>;
   /** Essaie réellement la protection. En cas de doute, répondre false. */

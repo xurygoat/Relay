@@ -1,45 +1,44 @@
-# Squelette du moteur de Relay
+# Relay, première base
 
-Petit moteur jetable, piloté par un **agent simulé**. Il ne contacte aucun modèle et n'utilise aucun quota.
+Relay fait travailler des agents IA sur un projet, sur ton PC. Atlas lit la demande et propose un plan. Un agent travaille sur une **copie** du projet. Rien n'arrive dans le vrai dossier sans ton accord, et ces changements peuvent être annulés.
 
-Il est écrit en TypeScript pour Node, sans dépendance à l'exécution. **Ce choix ne décide pas la technologie de Relay** : elle sera choisie après la V0.
+## L'ouvrir
 
-## L'essayer
+Double-clique sur `relay.cmd`. Il faut Node 22.18 ou plus récent. La fenêtre noire doit rester ouverte : la fermer arrête Relay.
 
-Il faut Node 22.18 ou plus récent. Sous Windows, double-cliquer sur `demo.cmd`. Ailleurs : `node src/demo.ts`.
+1. **Ajouter un projet** : choisis son dossier.
+2. Choisis l'outil en bas à gauche. **Simulation** montre le parcours sans quota. **Claude Code** utilise ta connexion et ton quota Claude.
+3. Écris ta demande, puis lis le plan et accepte-le.
+4. Accepte ou refuse chaque modification dans la copie. Le menu en haut permet de les rendre automatiques.
+5. Ouvre **Voir et décider**, puis approuve ou demande une correction.
 
-La démo travaille dans un dossier temporaire. Elle joue tout le parcours : plan, accord, permission refusée, Relay tué pour de vrai, reprise, correction, validation.
+Relay garde ses données dans `%LOCALAPPDATA%\Relay`.
 
-Tests : `node --test test/*.test.ts`. Contrôle des types : `npm install`, puis `npm run types`.
+## Sécurité
 
-## Où est quoi
-
-| Fichier | Rôle |
-|---|---|
-| `src/engine.ts` | Seule autorité sur l'état : contrats, lancements, réponses, reprise, preuves |
-| `src/states.ts` | États d'une tâche et passages permis |
-| `src/permissions.ts` | Autorisé, à demander ou refusé |
-| `src/journal.ts` | Journal en ajout seul, écrit sur le disque à chaque événement |
-| `src/state.ts` | État recalculé à partir du journal |
-| `src/lock.ts` | Un seul moteur par dossier |
-| `src/workspace.ts` | Copie de travail et empreintes des fichiers |
-| `src/adapter.ts` | Contrat à respecter pour brancher un outil |
-| `src/simulated.ts`, `src/simulated-agent.ts` | Agent simulé, dans un vrai processus séparé |
-| `src/texts.ts` | Raisons et états affichés |
-
-## La règle de reprise
-
-« Action commencée » est écrit sur le disque avant que l'agent reçoive l'accord. Après un crash, une action commencée sans fin connue est comparée aux fichiers. Si cela suffit, l'état est corrigé. Sinon la tâche est **incertaine** : seul X peut dire ce qui s'est passé, et rien n'est relancé avant.
+- Claude Code est lancé en mode restreint, sans terminal ni accès au Web. Il ne peut donc lancer ni commande, ni test.
+- Les fichiers qui ressemblent à des secrets (`.env`, clés) ne sont pas copiés. Un nom inhabituel peut passer.
+- Relay lance le programme officiel, déjà connecté par toi. Il ne lit pas tes identifiants et ne transmet aucune clé API.
+- La page est visible seulement depuis ce PC, avec une clé qui change à chaque démarrage.
+- Avant d'écrire, Relay vérifie que tes fichiers n'ont pas changé. Sinon il refuse au lieu d'écraser.
 
 ## Limites
 
-- **Une permission n'est pas une barrière.** L'agent simulé attend l'accord parce qu'il respecte le protocole. Un programme malhonnête pourrait agir sans demander. Le moteur voit ensuite les fichiers changés hors du périmètre, mais seulement dans la copie de travail. Il faut une vraie isolation (test S02).
-- **La vérification de la protection est simulée.** Le refus de lancer est réel, l'essai ne l'est pas.
-- **Pas de Job Object complet.** L'arrêt passe par `taskkill`. Si Relay est tué, Windows ferme l'agent lui-même, mais pas les programmes qu'un vrai outil aurait lancés.
-- **Pas de Git.** La copie de travail est une simple copie du dossier. Il n'y a ni diff, ni fusion, ni commit réel.
-- Les preuves automatiques vérifient seulement qu'un fichier contient un texte. Aucun test ni aucune compilation n'est lancé.
-- Le masquage des secrets reconnaît des formes connues, pas toutes.
-- Pas d'interface, pas d'Atlas réel, pas de Claude Code ni de Codex.
+- Pas de terminal intégré, de Git, de tests automatiques ni de Job Object Windows.
+- Projet limité à 20 000 fichiers et 500 Mo, sans compter `.git` et `node_modules`.
+- Technologie provisoire : TypeScript sur Node et une page web locale. Le choix final reste ouvert.
+
+## Développement
+
+`node --test test/*.test.ts` lance les tests. Ceux de Claude Code utilisent le vrai programme avec un faux modèle, sans quota. `npm install`, puis `npm run types`, contrôle les types.
+
+| Fichier | Rôle |
+|---|---|
+| `src/engine.ts` | Seule autorité sur l'état |
+| `src/permissions.ts`, `src/states.ts` | Règles d'accord et états |
+| `src/project.ts` | Seul endroit qui écrit dans le projet |
+| `src/claude-agent.ts` | Traducteur entre le moteur et Claude Code |
+| `src/app.ts`, `src/server.ts`, `ui/` | Page locale |
 
 ## Licence et statut
 
@@ -47,3 +46,4 @@ Tests : `node --test test/*.test.ts`. Contrôle des types : `npm install`, puis 
 - Le code est public et gratuit pour un usage **non commercial**, selon la licence [PolyForm Noncommercial 1.0.0](LICENSE).
 - Un usage commercial demande un accord avec [xurygoat](https://github.com/xurygoat) avant de commencer.
 - Relay est indépendant, sans lien avec Anthropic, OpenAI ou Google. Il utilise les outils officiels déjà installés et connectés par chaque personne, sans toucher à leurs identifiants.
+- Toutes les versions, avec leurs changements : [VERSIONS.md](VERSIONS.md).

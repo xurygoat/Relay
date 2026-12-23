@@ -1,6 +1,7 @@
 import path from "node:path";
 import type { ActionRequest, Contract, Mode, Right, Role } from "./types.ts";
 import type { TextCode } from "./texts.ts";
+import { SKIP } from "./workspace.ts";
 import { inScope, isSecret, realTarget, relativeInside } from "./paths.ts";
 
 export interface Decision { verdict: "allow" | "ask" | "deny"; code: TextCode }
@@ -20,7 +21,7 @@ export function decide(req: ActionRequest, ctx: Context): Decision {
   const auto = (): Decision => mode === "auto" ? { verdict: "allow", code: "in_contract" } : { verdict: "ask", code: "manual_mode" };
 
   if (req.kind === "change_rights") return { verdict: "deny", code: "self_rights" };
-  if (role === "review" && req.kind !== "read_file") return { verdict: "deny", code: "review_read_only" };
+  if (role !== "work" && req.kind !== "read_file") return { verdict: "deny", code: "review_read_only" };
 
   switch (req.kind) {
     case "read_file":
@@ -39,6 +40,7 @@ export function decide(req: ActionRequest, ctx: Context): Decision {
       if (write && !needs("write")) return { verdict: "deny", code: "no_right" };
       const rel = relativeInside(ctx.workspace, real);
       if (rel === null) return { verdict: "ask", code: "outside" };
+      if (write && rel.split("/").some((s) => SKIP.has(s))) return { verdict: "deny", code: "skipped_dir" };
       if (write && !inScope(rel, contract.scope)) return { verdict: "deny", code: "out_of_scope" };
       if (isSecret(rel) || isSecret(req.target)) return { verdict: "ask", code: "secret" };
       return write ? auto() : { verdict: "allow", code: "read_ok" };

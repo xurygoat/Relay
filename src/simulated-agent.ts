@@ -41,7 +41,10 @@ async function run(m: LaunchContext & { scenario: Scenario }) {
     const id = String(++n);
     if (!step.cheat) {
       const action: Record<string, string> = { kind: step.kind, target: step.target };
-      if (step.kind === "write_file") action.sha256 = createHash("sha256").update(step.content ?? "").digest("hex");
+      if (step.kind === "write_file") {
+        action.sha256 = createHash("sha256").update(step.content ?? "").digest("hex");
+        action.preview = (step.content ?? "").split("\n").map((l) => "+" + l).join("\n");
+      }
       const answer = new Promise<{ allow: boolean; reason?: string }>((r) => answers.set(id, r));
       send({ t: "request", id, action });
       if (!(await answer).allow) continue;
@@ -53,6 +56,7 @@ async function run(m: LaunchContext & { scenario: Scenario }) {
     if (!step.cheat) send({ t: "finished", id, ok, detail });
   }
   if (s.tokens !== undefined) send({ t: "usage", tokens: s.tokens });
+  if (s.plan) send({ t: "plan", plan: s.plan });
   if (s.verdict) send({ t: "verdict", ...s.verdict });
   if (s.end === "exit") process.exit(1);
   send({ t: s.end ?? "done", detail: s.end === "failed" ? "Échec simulé" : "J'ai terminé" });

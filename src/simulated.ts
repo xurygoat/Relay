@@ -1,5 +1,5 @@
 import { fileURLToPath } from "node:url";
-import type { ActionKind } from "./types.ts";
+import type { ActionKind, Tokens } from "./types.ts";
 import type { Adapter, LaunchContext } from "./adapter.ts";
 
 export interface Step {
@@ -16,7 +16,8 @@ export interface Step {
 export interface Scenario {
   steps: Step[];
   say?: string;
-  tokens?: number;
+  tokens?: Tokens;
+  plan?: unknown;
   end?: "done" | "failed" | "exit";
   verdict?: { ok: boolean; detail: string };
   /** Continue de tourner si Relay disparaît. */

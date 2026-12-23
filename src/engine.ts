@@ -5,7 +5,7 @@ import { createInterface } from "node:readline";
 import { randomUUID } from "node:crypto";
 import {
   ACTION_KINDS, Refused,
-  type Action, type ActionRequest, type Actor, type Contract, type EventRecord, type Evidence,
+  type Action, type ActionRequest, type AgentRef, type FileChange, type Actor, type Contract, type EventRecord, type Evidence,
   type Mode, type Role, type Run, type State, type StateChange, type Task, type TaskState,
 } from "./types.ts";
 import { TEXTS, type TextCode } from "./texts.ts";
@@ -17,8 +17,10 @@ import { missingFields } from "./contract.ts";
 import { decide } from "./permissions.ts";
 import { inScope } from "./paths.ts";
 import { changedFiles, fileHash, fingerprint, prepareWorkspace, snapshot, type Snapshot } from "./workspace.ts";
+import { applyFiles, checkTargets, filesDiff, undoFiles, type FileDiff } from "./project.ts";
+import { toContracts } from "./plan.ts";
 import { cleanEnv, isAlive, killTree } from "./process.ts";
-import type { Adapter, LaunchContext } from "./adapter.ts";
+import type { Adapter, LaunchContext, ToolInfo } from "./adapter.ts";
 
 export const USER: Actor = { kind: "user", name: "X" };
 export const ATLAS: Actor = { kind: "atlas", name: "Atlas" };
@@ -30,6 +32,10 @@ interface Live {
   child: ChildProcess;
   t0: number;
   stopping: boolean;
+  /** Temps passé à attendre X, retiré du temps de travail. */
+  waitedMs: number;
+  waitingSince?: number;
+  plan?: unknown;
   /** Fin annoncée par l'agent, appliquée quand son programme est fermé. */
   result?: { outcome: "done" | "failed" | "protocol" | "stopped"; detail: string };
   verdict?: { ok: boolean; detail: string };
@@ -41,11 +47,14 @@ export interface Options {
   projectDir: string;
   adapters: Record<string, Adapter>;
   onEvent?: (e: EventRecord) => void;
+  /** Texte en direct, pas encore enregistré. */
+  onDelta?: (runId: string, text: string) => void;
 }
 
 /** Seule autorité sur l'état. L'interface, Atlas et les agents passent tous par ces méthodes. */
 export class Engine {
   readonly state: State = emptyState();
+  readonly events: EventRecord[] = [];
   private opt: Options;
   private journal: Journal;
   private unlock: () => Promise<void> = async () => {};
@@ -60,7 +69,7 @@ export class Engine {
 
   static async open(opt: Options): Promise<Engine> {
     fs.mkdirSync(path.join(opt.dataDir, "runs"), { recursive: true });
-    fs.mkdirSync(path.join(opt.dataDir, "workspaces"), { recursive: true });
+    for (const d of ["workspaces", "bases", "sauvegardes"]) fs.mkdirSync(path.join(opt.dataDir, d), { recursive: true });
     const projectDir = fs.realpathSync.native(opt.projectDir);
     const data = fs.realpathSync.native(opt.dataDir);
     const rel = path.relative(projectDir, data);
@@ -69,7 +78,7 @@ export class Engine {
     engine.unlock = await lock(data);
     try {
       const old = engine.journal.open();
-      for (const e of old) apply(engine.state, e);
+      for (const e of old) { apply(engine.state, e); engine.events.push(e); }
       if (old.length === 0) engine.record("project.opened", USER, { projectDir });
       else if (engine.state.projectDir !== projectDir) throw new Error("Ce dossier de données appartient à un autre projet");
       if (old.length > 0) await engine.recover();
@@ -84,7 +93,7 @@ export class Engine {
   /** Fermeture normale : arrête les agents et classe leur travail avant de partir. */
   async close() {
     this.closing = true;
-    for (const id of [...this.live.keys()]) await this.stop(USER, this.state.runs[id]!.taskId, { force: true });
+    for (const l of [...this.live.values()]) { l.stopping = true; killTree(l.child); await l.finished; }
     this.journal.close();
     await this.unlock();
   }
@@ -101,20 +110,118 @@ export class Engine {
     this.record("settings.cap", actor, { cap });
   }
 
-  /** Mesures séparées, jamais converties. undefined : non disponible. */
+  /** Mesures du jour, séparées et jamais converties. undefined : non disponible. */
   usage() {
-    const runs = Object.values(this.state.runs);
-    const tokens = Object.values(this.state.tokens);
-    const running = [...this.live.values()].reduce((n, l) => n + (performance.now() - l.t0), 0);
+    const day = new Date();
+    day.setHours(0, 0, 0, 0);
+    const runs = Object.values(this.state.runs).filter((r) => Date.parse(r.startedAt) >= day.getTime());
+    const tokens = runs.flatMap((r) => this.state.tokens[r.id] ?? []);
+    const running = [...this.live.values()].reduce((n, l) => n + this.workMs(l), 0);
     return {
       launches: runs.length,
       workMs: Math.round(runs.reduce((n, r) => n + (r.ended?.workMs ?? 0), 0) + running),
       workMsIsMinimum: runs.some((r) => r.ended?.workMsIsMinimum),
-      tokens: tokens.length ? tokens.reduce((a, b) => a + b, 0) : undefined,
-      tokensRuns: tokens.length,
+      atlasLaunches: runs.filter((r) => r.role === "plan").length,
+      tokens: tokens.length ? tokens.reduce((a, b) => ({
+        input: a.input + b.input, output: a.output + b.output,
+        cacheRead: a.cacheRead + b.cacheRead, cacheWrite: a.cacheWrite + b.cacheWrite,
+      })) : undefined,
       money: undefined,
       officialQuota: undefined,
     };
+  }
+
+  private workMs(l: Live) {
+    const now = performance.now();
+    return now - l.t0 - l.waitedMs - (l.waitingSince !== undefined ? now - l.waitingSince : 0);
+  }
+
+  // --- Atlas et plans -------------------------------------------------------
+
+  /** Outils proposés à Atlas lors de la dernière demande. */
+  private atlasTools: ToolInfo[] = [];
+
+  /** X écrit à Atlas. Il lit une copie du projet, sans les secrets, et répond ou propose un plan. */
+  async askAtlas(actor: Actor, text: string, agent: AgentRef, tools: ToolInfo[] = []): Promise<string> {
+    this.userOnly(actor);
+    if (text.trim() === "") throw this.refuse("incomplete");
+    const code = this.atlasRefusal(agent);
+    if (code) throw this.refuse(code);
+    this.atlasTools = tools;
+    const dir = this.workspace("ATLAS");
+    fs.rmSync(dir, { recursive: true, force: true });
+    prepareWorkspace(this.opt.projectDir, dir);
+    this.record("chat.message", actor, { text });
+    const ctx: LaunchContext = {
+      taskId: "", role: "plan", agent, workspace: dir, comments: [], done: [], request: text, tools,
+      ...(this.state.atlasSession ? { session: this.state.atlasSession } : {}),
+    };
+    return this.start(actor, ctx, this.opt.adapters[agent.tool]!, 0, false);
+  }
+
+  private atlasRefusal(agent: AgentRef): TextCode | null {
+    if (this.closing || this.state.paused) return "engine_paused";
+    if (this.state.atlasRun) return "atlas_busy";
+    if (!Object.hasOwn(this.opt.adapters, agent.tool)) return "no_adapter";
+    const u = this.usage();
+    return u.launches >= this.state.cap.launches || u.workMs >= this.state.cap.workMs ? "cap" : null;
+  }
+
+  /** Le plan d'Atlas devient des tâches en brouillon. Rien n'est lancé. */
+  private receivePlan(run: Run, plan: unknown) {
+    const made = toContracts(plan, run.agent, Object.keys(this.state.tasks).length, this.atlasTools);
+    for (const t of made.tasks) {
+      const bad = missingFields(t.contract);
+      if (bad.length > 0) throw new Refused("incomplete", `${TEXTS.incomplete} : ${bad.join(", ")}`);
+    }
+    for (const p of this.state.plans) if (!p.decided) this.dropPlan(ATLAS, p.id, TEXTS.plan_replaced);
+    const request = this.events.findLast((e) => e.type === "chat.message" && e.actor.kind === "user")?.data.text ?? "";
+    this.record("plan.proposed", ATLAS, { planId: randomUUID(), runId: run.id, request, summary: made.summary, tasks: made.tasks, reason: TEXTS.created });
+  }
+
+  acceptPlan(actor: Actor, planId: string) {
+    this.userOnly(actor);
+    const p = this.openPlan(planId);
+    for (const id of p.taskIds) if (this.task(id).state === "draft") this.acceptContract(actor, id, this.task(id).contracts.length);
+    this.record("plan.decided", actor, { planId, decision: "accepted" });
+  }
+
+  refusePlan(actor: Actor, planId: string) {
+    this.userOnly(actor);
+    this.openPlan(planId);
+    this.dropPlan(actor, planId, TEXTS.plan_refused);
+  }
+
+  private openPlan(planId: string) {
+    const p = this.state.plans.find((x) => x.id === planId);
+    if (!p || p.decided) throw this.refuse("bad_state");
+    return p;
+  }
+
+  private dropPlan(actor: Actor, planId: string, reason: string) {
+    for (const taskId of this.state.plans.find((p) => p.id === planId)!.taskIds) {
+      if (this.task(taskId).state === "draft") this.record("task.changed", actor, { taskId }, { taskId, to: "cancelled", reason });
+    }
+    this.record("plan.decided", actor, { planId, decision: "refused" });
+  }
+
+  /** X ajoute des fichiers au périmètre : nouvelle version du contrat, acceptée tout de suite. */
+  widenScope(actor: Actor, taskId: string, paths: string[]) {
+    this.userOnly(actor);
+    const c = this.contract(this.task(taskId));
+    if (this.task(taskId).activeRun) throw this.refuse("already_running");
+    const version = this.proposeContract(actor, taskId, { ...c, scope: [...new Set([...c.scope, ...paths])] });
+    this.acceptContract(actor, taskId, version);
+  }
+
+  /** Fichiers que l'agent voulait modifier hors du périmètre, pendant son dernier lancement. */
+  outsideWishes(taskId: string): string[] {
+    const run = Object.values(this.state.runs).filter((r) => r.taskId === taskId && r.role === "work").at(-1);
+    const scope = this.contract(this.task(taskId)).scope;
+    const wishes = Object.values(this.state.actions)
+      .filter((a) => a.runId === run?.id && a.status === "denied" && a.reason === TEXTS.out_of_scope)
+      .map((a) => path.relative(this.workspace(taskId), path.resolve(this.workspace(taskId), a.request.target)).split(path.sep).join("/"));
+    return [...new Set(wishes)].filter((p) => !p.startsWith("..") && !path.isAbsolute(p) && !inScope(p, scope));
   }
 
   // --- Contrats -------------------------------------------------------------
@@ -146,7 +253,7 @@ export class Engine {
 
   // --- Lancement ------------------------------------------------------------
 
-  async launch(actor: Actor, taskId: string, role: Role = "work"): Promise<string> {
+  async launch(actor: Actor, taskId: string, role: "work" | "review" = "work"): Promise<string> {
     const t = this.task(taskId);
     const refusal = this.launchRefusal(actor, t, role);
     if (refusal) throw this.refuseLaunch(actor, t, refusal);
@@ -156,14 +263,27 @@ export class Engine {
       const agent = role === "work" ? contract.agent : contract.reviewer!;
       const adapter = this.opt.adapters[agent.tool]!;
       const dir = this.workspace(taskId);
-      prepareWorkspace(this.opt.projectDir, dir);
+      prepareWorkspace(this.opt.projectDir, dir, this.baseFile(taskId));
       let safe = false;
       try { safe = (await adapter.probeProtection(dir)) === true; } catch { /* un essai raté ne protège pas */ }
       if (contract.protection === "isolated" && !safe) throw this.refuseLaunch(actor, t, "protection");
       // L'essai a pris du temps : tout revérifier avant de lancer.
       const late = this.closing ? "engine_paused" : this.launchRefusal(actor, t, role, true);
       if (late) throw this.refuseLaunch(actor, t, late);
-      return this.start(actor, t, role, adapter, contract, dir, safe);
+      const session = t.sessions[role];
+      const ctx: LaunchContext = {
+        taskId, role, agent, contract, workspace: dir, comments: t.comments,
+        done: Object.values(this.state.actions).filter((a) => a.taskId === taskId && a.status === "done")
+          .map((a) => ({ kind: a.request.kind, target: a.request.target })),
+        ...(session ? { session } : {}),
+        handoffs: contract.dependencies.map((d) => {
+          const dep = this.task(d);
+          const last = this.events.findLast((x) => x.type === "agent.message" && x.data.taskId === d && this.state.runs[x.data.runId]?.role === "work");
+          return { taskId: d, objective: this.contract(dep).objective, summary: String(last?.data.text ?? "").slice(0, 2000), files: dep.applied?.files.map((f) => f.path) ?? [] };
+        }),
+        ...(role === "review" ? { diff: this.diff(taskId).map((f) => f.text).join("\n") } : {}),
+      };
+      return this.start(actor, ctx, adapter, t.acceptedVersion, safe);
     } finally {
       this.launching.delete(taskId);
     }
@@ -188,7 +308,7 @@ export class Engine {
     return started;
   }
 
-  private launchRefusal(actor: Actor, t: Task, role: Role, mine = false): TextCode | null {
+  private launchRefusal(actor: Actor, t: Task, role: "work" | "review", mine = false): TextCode | null {
     if (actor.kind === "agent") return "user_only";
     if (this.state.paused) return "engine_paused";
     if (actor.kind !== "user" && this.state.mode === "manual") return "manual_launch";
@@ -203,29 +323,23 @@ export class Engine {
     return null;
   }
 
-  private start(actor: Actor, t: Task, role: Role, adapter: Adapter, contract: Contract, dir: string, safe: boolean): string {
-    const taskId = t.id;
+  private start(actor: Actor, ctx: LaunchContext, adapter: Adapter, contractVersion: number, safe: boolean): string {
+    const { taskId, role, agent, workspace: dir } = ctx;
     const runId = randomUUID();
-    const agent = role === "work" ? contract.agent : contract.reviewer!;
-    const ctx: LaunchContext = {
-      taskId, role, agent, contract, workspace: dir, comments: t.comments,
-      done: Object.values(this.state.actions).filter((a) => a.taskId === taskId && a.status === "done")
-        .map((a) => ({ kind: a.request.kind, target: a.request.target })),
-    };
     const command = adapter.command();
     const extra = adapter.extra(ctx);
     fs.writeFileSync(this.runFile(runId), JSON.stringify(snapshot(dir)), { flush: true });
 
     this.record("run.starting", actor,
-      { runId, taskId, role, agent, contractVersion: t.acceptedVersion, protectionVerified: safe },
+      { runId, taskId, role, agent, contractVersion, protectionVerified: safe },
       role === "work" ? { taskId, to: "running", reason: TEXTS.launched } : undefined);
 
     const child = spawn(command.file, command.args, {
-      cwd: dir, env: cleanEnv(), stdio: ["pipe", "pipe", "ignore"],
+      cwd: dir, env: { ...cleanEnv(), ...adapter.env }, stdio: ["pipe", "pipe", "ignore"],
       windowsHide: true, detached: process.platform !== "win32",
     });
     let finish!: () => void;
-    const live: Live = { child, t0: performance.now(), stopping: false, finished: new Promise((r) => { finish = r; }) };
+    const live: Live = { child, t0: performance.now(), stopping: false, waitedMs: 0, finished: new Promise((r) => { finish = r; }) };
     this.live.set(runId, live);
 
     const out = createInterface({ input: child.stdout! });
@@ -273,18 +387,41 @@ export class Engine {
 
     switch (m.t) {
       case "message":
-        this.record("agent.message", me, { runId, taskId, text: String(m.text).slice(0, 10_000) });
+        this.record("agent.message", me, { runId, taskId, text: String(m.text).slice(0, 20_000) });
         return;
-      case "usage":
-        if (Number.isFinite(m.tokens) && m.tokens >= 0) this.record("usage.reported", me, { runId, taskId, tokens: m.tokens });
+      case "delta": this.opt.onDelta?.(runId, String(m.text)); return;
+      case "activity":
+        this.record("agent.activity", me, { runId, taskId, text: String(m.text).slice(0, 500) });
+        return;
+      case "session":
+        if (typeof m.session === "string" && /^[\w-]{1,100}$/.test(m.session)) this.record("run.session", me, { runId, taskId, session: m.session });
+        return;
+      case "usage": {
+        const k = m.tokens ?? {};
+        const n = (v: unknown) => (Number.isFinite(v) && (v as number) >= 0 ? v as number : 0);
+        this.record("usage.reported", me, { runId, taskId, tokens: { input: n(k.input), output: n(k.output), cacheRead: n(k.cacheRead), cacheWrite: n(k.cacheWrite) } });
+        return;
+      }
+      case "quota": {
+        const windows = (Array.isArray(m.windows) ? m.windows : [])
+          .filter((w: any) => typeof w?.name === "string" && Number.isFinite(w.usedPercent) && typeof w.resetsAt === "string").slice(0, 5)
+          .map((w: any) => ({ name: w.name, usedPercent: w.usedPercent, resetsAt: w.resetsAt }));
+        if (windows.length) this.record("quota.reported", me, { runId, taskId, tool: run.agent.tool, quota: { windows, at: new Date().toISOString() } });
+        return;
+      }
+      case "plan":
+        if (run.role !== "plan") return violation("plan hors rôle");
+        live.plan = m.plan;
         return;
       case "request": {
+        if (run.role === "plan") return violation("Atlas ne peut pas agir");
         const r = m.action;
         if (typeof m.id !== "string" || !ACTION_KINDS.includes(r?.kind) || typeof r.target !== "string") return violation("demande invalide");
         const actionId = `${runId}:${m.id}`;
         if (Object.hasOwn(this.state.actions, actionId)) return violation("demande en double");
         const request: ActionRequest = { kind: r.kind, target: r.target };
         if (typeof r.sha256 === "string") request.sha256 = r.sha256;
+        if (typeof r.preview === "string") request.preview = r.preview.slice(0, 50_000);
         return this.onRequest(run, live, actionId, request, me);
       }
       case "finished": {
@@ -325,6 +462,7 @@ export class Engine {
         workspace: this.workspace(run.taskId), protectionVerified: run.protectionVerified,
       });
     this.record("action.requested", me, { runId: run.id, taskId: run.taskId, actionId, request, verdict: d.verdict, code: d.code, reason: TEXTS[d.code] });
+    if (d.verdict === "ask") live.waitingSince ??= performance.now();
     if (d.verdict === "allow") this.startAction(live, this.state.actions[actionId]!);
     else if (d.verdict === "deny") this.send(live, { t: "answer", id: this.localId(actionId), allow: false, reason: TEXTS[d.code] });
     this.stopIfSafe(run.id, live);
@@ -353,6 +491,10 @@ export class Engine {
     if (a?.status !== "waiting" || !live || live.result) throw this.refuse("unknown_action");
     const reason = allow ? TEXTS.accepted_by_user : TEXTS.refused_by_user;
     this.record("action.answered", actor, { runId: a.runId, taskId: a.taskId, actionId, allow, reason });
+    if (live.waitingSince !== undefined && !this.pending().some((p) => p.runId === a.runId)) {
+      live.waitedMs += performance.now() - live.waitingSince;
+      delete live.waitingSince;
+    }
     if (allow) this.startAction(live, a);
     else this.send(live, { t: "answer", id: this.localId(actionId), allow: false, reason });
   }
@@ -377,6 +519,15 @@ export class Engine {
     killTree(live.child);
   }
 
+  stopAtlas(actor: Actor) {
+    this.userOnly(actor);
+    const live = this.state.atlasRun ? this.live.get(this.state.atlasRun) : undefined;
+    if (live) { live.stopping = true; this.stopIfSafe(this.state.atlasRun!, live); }
+  }
+
+  /** Attend la fin de la réponse d'Atlas. */
+  async atlasSettled() { if (this.state.atlasRun) await this.live.get(this.state.atlasRun)?.finished; }
+
   /** Attend la fin du travail de l'agent sur cette tâche. */
   async settled(taskId: string) {
     const id = this.task(taskId).activeRun;
@@ -385,8 +536,19 @@ export class Engine {
 
   private finishRun(runId: string, live: Live) {
     const run = this.state.runs[runId]!;
-    const workMs = Math.round(performance.now() - live.t0);
+    const workMs = Math.round(this.workMs(live));
     const outcome = live.result?.outcome ?? "lost";
+    if (run.role === "plan") {
+      let detail = live.result?.detail ?? "";
+      if (outcome === "done" && live.plan !== undefined) {
+        try { this.receivePlan(run, live.plan); } catch (e) {
+          if (!(e instanceof Refused)) throw e;
+          detail = `Plan inutilisable. ${e.message}`;
+        }
+      }
+      this.record("run.ended", ENGINE, { runId, taskId: "", outcome, detail, workMs, workMsIsMinimum: false });
+      return;
+    }
     this.settleRun(run, outcome, { workMs, workMsIsMinimum: false, alive: false, detail: live.result?.detail ?? "", verdict: live.verdict });
     if (run.role === "work" && this.task(run.taskId).state === "to_verify") this.verify(run.taskId);
   }
@@ -456,6 +618,10 @@ export class Engine {
     for (const run of lost) {
       // Seul un minimum est connu : le temps jusqu'au dernier événement enregistré.
       const workMs = Math.max(0, Date.parse(run.lastEventAt) - Date.parse(run.startedAt));
+      if (run.role === "plan") {
+        this.record("run.ended", ENGINE, { runId: run.id, taskId: "", outcome: "crash", detail: "", workMs, workMsIsMinimum: true });
+        continue;
+      }
       this.settleRun(run, "crash", { workMs, workMsIsMinimum: true, alive: alive(run), detail: "" });
     }
     this.record("engine.recovered", ENGINE, { runs: lost.map((r) => r.id), repaired: this.journal.repaired });
@@ -520,8 +686,57 @@ export class Engine {
       this.record("task.changed", ENGINE, { taskId }, { taskId, to: "to_verify", reason: TEXTS.stale });
       throw this.refuse("stale");
     }
+    // X accepte : les fichiers vont dans le projet. Tout est contrôlé avant la première écriture.
+    const files = this.changes(taskId);
+    const problem = checkTargets(this.opt.projectDir, files);
+    if (problem) throw new Refused(problem.code, `${TEXTS[problem.code]} : ${problem.paths.join(", ")}`);
+    this.record("apply.started", actor, { taskId, files });
+    try {
+      applyFiles(this.opt.projectDir, this.workspace(taskId), this.backupDir(taskId), files);
+    } catch (e: any) {
+      this.record("apply.failed", ENGINE, { taskId, detail: String(e.message) });
+      throw new Refused("not_applicable", `Écriture arrêtée : ${e.message}. Tu peux réessayer, Relay continuera sans rien perdre.`);
+    }
     this.record("result.approved", actor, { taskId, fingerprint: fresh[0]!.fingerprint, contractVersion: t.acceptedVersion },
       { taskId, to: "validated", reason: TEXTS.approved });
+  }
+
+  /** Remet le projet comme avant cette tâche, si ses fichiers n'ont pas encore changé. */
+  undo(actor: Actor, taskId: string) {
+    this.userOnly(actor);
+    const t = this.task(taskId);
+    if (t.state !== "validated" || !t.applied?.done) throw this.refuse("bad_state");
+    const problem = undoFiles(this.opt.projectDir, this.backupDir(taskId), t.applied.files);
+    if (problem.length) throw new Refused("no_undo", `${TEXTS.no_undo} : ${problem.join(", ")}`);
+    this.record("apply.undone", actor, { taskId }, { taskId, to: "cancelled", reason: TEXTS.undone });
+  }
+
+  /** Repart du projet actuel. L'ancienne copie est gardée à côté. */
+  restart(actor: Actor, taskId: string) {
+    this.userOnly(actor);
+    const t = this.task(taskId);
+    if (t.activeRun || this.launching.has(taskId) || t.acceptedVersion === 0 || t.state === "ready" || !canMove(t.state, "ready")) throw this.refuse("bad_state");
+    if (t.applied && !t.applied.done && t.applied.files.some((f) => fileHash(path.join(this.opt.projectDir, f.path)) !== f.before)) {
+      throw new Refused("bad_state", "Une écriture dans le projet n'est pas finie : approuve encore pour la terminer.");
+    }
+    const dir = this.workspace(taskId);
+    if (fs.existsSync(dir)) fs.renameSync(dir, `${dir}.ancienne-${Date.now()}`);
+    this.record("workspace.reset", actor, { taskId }, { taskId, to: "ready", reason: TEXTS.restarted });
+  }
+
+  /** Ce que la tâche change par rapport au projet tel qu'il était au départ. */
+  changes(taskId: string): FileChange[] {
+    this.task(taskId);
+    if (!fs.existsSync(this.workspace(taskId))) return [];
+    const base: Snapshot = JSON.parse(fs.readFileSync(this.baseFile(taskId), "utf8"));
+    const now = snapshot(this.workspace(taskId));
+    return changedFiles(base, now).map((p) => ({ path: p, before: base[p] ?? null, after: now[p] ?? null }));
+  }
+
+  diff(taskId: string): FileDiff[] {
+    const t = this.task(taskId);
+    const files = t.applied?.done ? t.applied.files : this.changes(taskId);
+    return filesDiff(t.applied ? [this.backupDir(taskId), this.opt.projectDir] : [this.opt.projectDir], this.workspace(taskId), files);
   }
 
   reject(actor: Actor, taskId: string, comment: string) {
@@ -576,6 +791,7 @@ export class Engine {
     if (change && (!from || !canMove(from, change.to))) throw new Error(`Passage interdit : ${from} vers ${change.to}`);
     const e = this.journal.append(type, actor, data, change);
     apply(this.state, e);
+    this.events.push(e);
     this.opt.onEvent?.(e);
   }
 
@@ -608,6 +824,8 @@ export class Engine {
   private openActions(runId: string) { return Object.values(this.state.actions).filter((a) => a.runId === runId && a.status === "started"); }
   private localId(actionId: string) { return actionId.slice(actionId.indexOf(":") + 1); }
   private send(live: Live, m: object) { live.child.stdin!.write(JSON.stringify(m) + "\n"); }
+  private baseFile(taskId: string) { return path.join(this.opt.dataDir, "bases", taskId + ".json"); }
+  private backupDir(taskId: string) { return path.join(this.opt.dataDir, "sauvegardes", taskId); }
   private runFile(runId: string) { return path.join(this.opt.dataDir, "runs", runId + ".json"); }
   private savedSnapshot(runId: string): Snapshot { return JSON.parse(fs.readFileSync(this.runFile(runId), "utf8")); }
 }

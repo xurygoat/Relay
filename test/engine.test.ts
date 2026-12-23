@@ -8,7 +8,7 @@ import { contract, events, good, open, ready, sandbox, until } from "./helpers.t
 
 const code = (c: string) => (e: any) => e.code === c;
 
-test("parcours normal : travail, preuve, validation, projet d'origine intact", async () => {
+test("parcours normal : travail, preuve, validation, écriture dans le projet, annulation", async () => {
   const base = sandbox();
   const e = await open(base);
   e.setMode(USER, "auto");
@@ -17,9 +17,15 @@ test("parcours normal : travail, preuve, validation, projet d'origine intact", a
   await e.settled(id);
   assert.equal(e.state.tasks[id]!.state, "awaiting_approval");
   assert.throws(() => e.approve(ATLAS, id), code("user_only"));
+  const real = path.join(base, "projet/src/a.txt");
+  assert.equal(fs.readFileSync(real, "utf8"), "avant", "rien n'est écrit avant l'accord");
   e.approve(USER, id);
   assert.equal(e.state.tasks[id]!.state, "validated");
-  assert.equal(fs.readFileSync(path.join(base, "projet/src/a.txt"), "utf8"), "avant");
+  assert.equal(fs.readFileSync(real, "utf8"), "après");
+  assert.match(e.diff(id)[0]!.text, /-avant/);
+  assert.throws(() => e.undo(ATLAS, id), code("user_only"));
+  e.undo(USER, id);
+  assert.equal(fs.readFileSync(real, "utf8"), "avant");
   assert.ok(!fs.existsSync(path.join(e.workspace(id), ".env")), "les secrets ne sont pas copiés");
   await e.close();
 });

@@ -1,12 +1,12 @@
 {
-  "name": "relay-squelette",
+  "name": "relay-base",
   "version": "0.0.1",
   "private": true,
-  "description": "Squelette jetable du moteur de Relay, pilote par un agent simule",
+  "description": "Premiere base utilisable de Relay",
   "type": "module",
   "engines": { "node": ">=22.18" },
   "scripts": {
-    "demo": "node src/demo.ts",
+    "start": "node src/main.ts",
     "test": "node --test test/*.test.ts",
     "types": "tsc --noEmit"
   },

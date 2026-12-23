@@ -3,13 +3,21 @@ export type TaskState =
   | "blocked" | "paused" | "interrupted" | "uncertain" | "failed" | "cancelled";
 
 export type Mode = "manual" | "auto";
-export type Role = "work" | "review";
+/** plan : Atlas lit le projet et propose un plan. Il n'agit jamais. */
+export type Role = "work" | "review" | "plan";
 export type Right = "write" | "test" | "commit";
 export type Level = "small" | "normal" | "risky";
 export type Protection = "standard" | "isolated";
 
 export interface Actor { kind: "user" | "atlas" | "agent" | "engine"; name: string }
-export interface AgentRef { name: string; tool: string }
+export interface AgentRef { name: string; tool: string; model?: string }
+
+/** Donnés par l'outil, dans ses propres catégories. */
+export interface Tokens { input: number; output: number; cacheRead: number; cacheWrite: number }
+export interface Quota { windows: { name: string; usedPercent: number; resetsAt: string }[]; at: string }
+
+export interface Plan { id: string; request: string; summary: string; taskIds: string[]; decided?: "accepted" | "refused" }
+export interface FileChange { path: string; before: string | null; after: string | null }
 
 /** "manual" ne peut pas être vérifiée par le moteur : elle reste affichée « non testé ». */
 export type Proof =
@@ -43,6 +51,8 @@ export interface ActionRequest {
   target: string;
   /** Empreinte attendue après une écriture : elle sert de preuve après un crash. */
   sha256?: string;
+  /** Aperçu lisible de la modification, pour décider. */
+  preview?: string;
 }
 
 export type ActionStatus =
@@ -66,6 +76,7 @@ export interface Run {
   agent: AgentRef;
   contractVersion: number;
   protectionVerified: boolean;
+  /** Vide pour Atlas, qui ne travaille pas sur une tâche. */
   startedAt: string;
   lastEventAt: string;
   pid?: number;
@@ -96,6 +107,11 @@ export interface Task {
   failures: number;
   lastRefusal?: string;
   approvedFingerprint?: string;
+  /** Session de l'outil, par rôle, pour continuer la même conversation. */
+  sessions: Partial<Record<Role, string>>;
+  /** Fichiers écrits dans le projet de X. « done » manque si l'écriture a été coupée. */
+  applied?: { files: FileChange[]; done?: boolean };
+  undone?: boolean;
 }
 
 export interface State {
@@ -107,7 +123,11 @@ export interface State {
   runs: Record<string, Run>;
   actions: Record<string, Action>;
   /** Tokens par exécution, seulement si l'outil les donne. */
-  tokens: Record<string, number>;
+  tokens: Record<string, Tokens>;
+  quotas: Record<string, Quota>;
+  plans: Plan[];
+  atlasRun?: string;
+  atlasSession?: string;
 }
 
 /** Un changement d'état voyage dans le même enregistrement que sa cause : il n'y a pas d'entre-deux. */

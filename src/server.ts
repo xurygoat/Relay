@@ -1,0 +1,87 @@
+import fs from "node:fs";
+import http from "node:http";
+import { randomBytes, timingSafeEqual } from "node:crypto";
+import { fileURLToPath } from "node:url";
+import { Refused } from "./types.ts";
+import type { App } from "./app.ts";
+
+const FILES: Record<string, [string, string]> = {
+  "/": ["index.html", "text/html"], "/app.js": ["app.js", "text/javascript"], "/pont.js": ["pont.js", "text/javascript"], "/style.css": ["style.css", "text/css"],
+};
+const MAX_BODY = 1_000_000;
+
+export interface Extra {
+  pickFolder: () => Promise<string | null>;
+  status: () => Promise<object>;
+}
+
+/**
+ * Serveur visible seulement depuis ce PC. Il faut en plus un mot de passe tiré au hasard à chaque
+ * démarrage, sinon n'importe quelle page web ou programme pourrait approuver à la place de X.
+ */
+export async function serve(app: App, extra: Extra, port = 0): Promise<{ url: string; port: number; close: () => Promise<void> }> {
+  const token = randomBytes(32).toString("base64url");
+  const clients = new Set<http.ServerResponse>();
+  let host = "", cookie = "";
+  app.notify = (m) => { for (const c of clients) c.write(`data: ${JSON.stringify(m)}\n\n`); };
+  const same = (v: string | undefined | null) => !!v && v.length === token.length && timingSafeEqual(Buffer.from(v), Buffer.from(token));
+
+  const server = http.createServer(async (q, s) => {
+    const reply = (code: number, body: unknown) => { s.writeHead(code, { "content-type": "application/json; charset=utf-8" }); s.end(JSON.stringify(body)); };
+    s.setHeader("cache-control", "no-store");
+    s.setHeader("x-content-type-options", "nosniff");
+    s.setHeader("referrer-policy", "no-referrer");
+    s.setHeader("content-security-policy", "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'");
+    try {
+      // Une page web qui détourne un nom de domaine vers ce PC aurait un autre « host ».
+      if (q.headers.host !== host) return reply(403, { error: "Adresse refusée" });
+      const url = new URL(q.url ?? "/", `http://${host}`);
+      if (url.pathname === "/" && same(url.searchParams.get("cle"))) {
+        s.writeHead(303, { location: "/", "set-cookie": `${cookie}=${token}; HttpOnly; SameSite=Strict; Path=/` });
+        return s.end();
+      }
+      const given = (q.headers.cookie ?? "").split(/;\s*/).find((c) => c.startsWith(cookie + "="))?.slice(cookie.length + 1);
+      if (!same(given)) return reply(401, { error: "Ouvre Relay avec relay.cmd" });
+
+      if (q.method === "GET") {
+        const f = FILES[url.pathname];
+        if (f) {
+          s.writeHead(200, { "content-type": `${f[1]}; charset=utf-8` });
+          return s.end(fs.readFileSync(fileURLToPath(new URL(`../ui/${f[0]}`, import.meta.url))));
+        }
+        if (url.pathname === "/events") {
+          s.writeHead(200, { "content-type": "text/event-stream" });
+          s.write(": ok\n\n");
+          clients.add(s);
+          q.on("close", () => clients.delete(s));
+          return;
+        }
+        if (url.pathname === "/api/view") return reply(200, await app.view(url.searchParams.get("project") ?? undefined));
+        if (url.pathname === "/api/status") return reply(200, await extra.status());
+        return reply(404, { error: "Introuvable" });
+      }
+      if (q.method !== "POST" || q.headers.origin !== `http://${host}` || !q.headers["content-type"]?.startsWith("application/json")) return reply(403, { error: "Demande refusée" });
+      const chunks: Buffer[] = [];
+      let size = 0;
+      for await (const c of q) { size += c.length; if (size > MAX_BODY) return reply(413, { error: "Texte trop long" }); chunks.push(c); }
+      const a = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+      const name = url.pathname.replace("/api/", "");
+      if (name === "pick") return reply(200, { dir: await extra.pickFolder() });
+      if (name === "addProject") return reply(200, { project: app.addProject(a.dir) });
+      if (name === "removeProject") { await app.removeProject(String(a.project)); return reply(200, {}); }
+      if (name === "setTool") { app.setTool(String(a.tool), String(a.model)); return reply(200, {}); }
+      return reply(200, (await app.act(String(a.project), name, a)) ?? {});
+    } catch (e: any) {
+      if (s.headersSent) return s.end();
+      reply(e instanceof Refused ? 409 : 500, { error: e.message ?? "Erreur" });
+    }
+  });
+  await new Promise<void>((ok, ko) => { server.once("error", ko); server.listen(port, "127.0.0.1", ok); });
+  const real = (server.address() as { port: number }).port;
+  host = `127.0.0.1:${real}`;
+  cookie = `relay_${real}`;
+  return {
+    url: `http://${host}/?cle=${token}`, port: real,
+    close: () => new Promise((ok) => { for (const c of clients) c.end(); server.close(() => ok()); server.closeAllConnections(); }),
+  };
+}

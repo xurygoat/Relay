@@ -1,0 +1,173 @@
+// Traducteur entre le moteur et le programme officiel Claude Code. Aucune décision n'est prise ici.
+import fs from "node:fs";
+import net from "node:net";
+import os from "node:os";
+import path from "node:path";
+import { spawn, type ChildProcess } from "node:child_process";
+import { createInterface } from "node:readline";
+import { createHash, randomUUID } from "node:crypto";
+import { fileURLToPath } from "node:url";
+import type { LaunchContext } from "./adapter.ts";
+import { diffText } from "./diff.ts";
+import { lastJson, systemPrompt, userPrompt } from "./prompts.ts";
+
+const send = (m: object) => {
+  const line = Buffer.from(JSON.stringify(m) + "\n");
+  for (let i = 0; i < line.length;) {
+    try { i += fs.writeSync(1, line, i); } catch (e: any) { if (e.code !== "EAGAIN") throw e; }
+  }
+};
+const answers = new Map<string, (a: { allow: boolean; reason?: string }) => void>();
+let claude: ChildProcess | undefined;
+
+const input = createInterface({ input: process.stdin });
+input.on("line", (line) => {
+  const m = JSON.parse(line);
+  if (m.t === "start") void run(m).catch((e) => finish("failed", e.message));
+  if (m.t === "answer") { answers.get(m.id)?.(m); answers.delete(m.id); }
+});
+// Relay a disparu : fermer Claude aussi.
+input.on("close", () => { claude?.kill("SIGKILL"); process.exit(0); });
+
+async function finish(t: "done" | "failed", detail: string) {
+  if (claude && claude.exitCode === null && claude.signalCode === null) {
+    const gone = new Promise((r) => claude!.once("exit", r));
+    claude.stdin!.end();
+    await Promise.race([gone, new Promise((r) => setTimeout(r, 4000))]);
+    claude.kill("SIGKILL");
+  }
+  send({ t, detail });
+}
+
+async function run(m: LaunchContext & { exe: string }) {
+  const pipe = process.platform === "win32" ? `\\\\.\\pipe\\relay-${randomUUID()}` : path.join(os.tmpdir(), `relay-${randomUUID()}.sock`);
+  const permissions = net.createServer((s) => {
+    createInterface({ input: s }).on("line", (l) => {
+      void permission(m, JSON.parse(l)).then((r) => s.write(JSON.stringify(r) + "\n"));
+    });
+    s.on("error", () => {});
+  });
+  await new Promise<void>((ok, ko) => { permissions.once("error", ko); permissions.listen(pipe, ok); });
+  try {
+    if (!(await talk(m, pipe, m.session)) && m.session) {
+      // L'ancienne conversation n'existe plus : repartir avec le contexte de Relay.
+      if (!(await talk(m, pipe, undefined))) await finish("failed", "Claude Code s'est fermé avant de répondre");
+    }
+  } finally { permissions.close(); }
+}
+
+/** Renvoie false si Claude s'est fermé sans rien commencer. */
+async function talk(m: LaunchContext & { exe: string }, pipe: string, session?: string): Promise<boolean> {
+  const mcp = { mcpServers: { relay: { command: process.execPath, args: [fileURLToPath(new URL("./claude-permission.ts", import.meta.url)), pipe] } } };
+  const args = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
+    "--restricted", "--permission-mode", "manual", "--setting-sources", "",
+    "--tools", m.role === "work" ? "Read,Glob,Grep,Edit,Write" : "Read,Glob,Grep",
+    "--strict-mcp-config", "--mcp-config", JSON.stringify(mcp), "--permission-prompt-tool", "mcp__relay__approve",
+    "--append-system-prompt", systemPrompt(m)];
+  if (m.agent.model) args.push("--model", m.agent.model);
+  if (session) args.push("--resume", session);
+  const p = spawn(m.exe, args, { cwd: m.workspace, windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
+  claude = p;
+  p.stdin.on("error", () => {});
+  let errors = "", started = false, over = false, hidden = false, live = "";
+  p.stderr.on("data", (d) => { errors = (errors + d).slice(-1000); });
+  p.stdin.write(JSON.stringify({ type: "user", message: { role: "user", content: userPrompt(m) } }) + "\n");
+
+  const closed = new Promise<string>((r) => { p.once("error", (e) => r(e.message)); p.once("close", (c) => r(`code ${c}`)); });
+  createInterface({ input: p.stdout }).on("line", (line) => {
+    let e: any;
+    try { e = JSON.parse(line); } catch { return; }
+    if (over) return;
+    if (e.type === "system" && e.subtype === "init") {
+      const relay = e.mcp_servers?.find((s: any) => s.name === "relay");
+      // Sans ce lien, les demandes d'accord n'arriveraient pas à Relay.
+      if (relay?.status === "failed") { over = started = true; void finish("failed", "Le contrôle des permissions n'a pas démarré"); return; }
+    } else if (e.type === "stream_event") {
+      if (e.event.type === "message_start") { live = ""; hidden = false; }
+      const text = e.event.delta?.text;
+      if (typeof text !== "string") return;
+      live += text;
+      // Le bloc technique du plan ou du verdict n'est pas montré.
+      if (m.role !== "work" && /```|^\s*\{/m.test(live)) hidden = true;
+      if (!hidden) send({ t: "delta", text });
+    } else if (e.type === "assistant") {
+      if (!started) { started = true; if (e.session_id) send({ t: "session", session: e.session_id }); }
+      for (const b of e.message.content) {
+        if (b.type === "text") {
+          const text = (m.role === "work" ? b.text : b.text.replace(/```(?:json)?\s*\n[\s\S]*?(```|$)/g, "")).trim();
+          if (text && !(m.role !== "work" && text.startsWith("{"))) send({ t: "message", text });
+        }
+        if (b.type === "tool_use") {
+          const rel = (v: unknown) => path.relative(m.workspace, path.resolve(m.workspace, String(v ?? "."))) || "le projet";
+          if (b.name === "Read") send({ t: "activity", text: `Lit ${rel(b.input.file_path)}` });
+          if (b.name === "Glob" || b.name === "Grep") send({ t: "activity", text: `Cherche « ${b.input.pattern} »` });
+        }
+      }
+    } else if (e.type === "user") {
+      for (const b of Array.isArray(e.message?.content) ? e.message.content : []) {
+        if (b.type === "tool_result" && open.delete(b.tool_use_id)) {
+          send({ t: "finished", id: b.tool_use_id, ok: b.is_error !== true, detail: b.is_error ? JSON.stringify(b.content).slice(0, 2000) : "" });
+        }
+      }
+    } else if (e.type === "rate_limit_event") {
+      const w = e.rate_limit_info?.unifiedWindows ?? {};
+      const windows = [["five_hour", "5 heures"], ["seven_day", "7 jours"]].flatMap(([k, name]) => {
+        const x = w[k!];
+        return x && Number.isFinite(x.utilization) && Number.isFinite(x.resetsAt)
+          ? [{ name, usedPercent: Math.round(x.utilization * 100), resetsAt: new Date(x.resetsAt * 1000).toISOString() }] : [];
+      });
+      if (windows.length) send({ t: "quota", windows });
+    } else if (e.type === "result") {
+      // Une session introuvable donne une erreur sans aucune réponse.
+      if (e.is_error && !started && session) { over = true; p.kill("SIGKILL"); return; }
+      over = started = true;
+      const u = e.usage ?? {};
+      send({ t: "usage", tokens: { input: u.input_tokens, output: u.output_tokens, cacheRead: u.cache_read_input_tokens, cacheWrite: u.cache_creation_input_tokens } });
+      const text = String(e.result ?? "");
+      if (e.is_error || e.subtype !== "success") { void finish("failed", text || `Claude Code s'est arrêté : ${e.subtype}`); return; }
+      const json = m.role === "work" ? undefined : lastJson(text);
+      if (m.role === "plan" && json?.taches) send({ t: "plan", plan: json });
+      if (m.role === "review") {
+        if (typeof json?.ok !== "boolean") { void finish("failed", "Le vérificateur n'a pas donné d'avis clair"); return; }
+        send({ t: "verdict", ok: json.ok, detail: json.detail });
+      }
+      void finish("done", "");
+    }
+  });
+  const why = await closed;
+  if (!over) {
+    if (!started && session) return false;
+    await finish("failed", `Claude Code s'est fermé (${why}). ${errors.trim()}`.trim());
+  }
+  return started;
+}
+
+/** Actions autorisées dont le résultat n'est pas encore arrivé. */
+const open = new Set<string>();
+
+async function permission(m: LaunchContext, q: { tool_name: string; input: any; tool_use_id?: string }) {
+  const deny = (message: string) => ({ behavior: "deny", message });
+  if (m.role !== "work" || !["Write", "Edit"].includes(q.tool_name) || typeof q.input?.file_path !== "string") return deny("Relay n'autorise pas cette action.");
+  const id = q.tool_use_id ?? randomUUID();
+  const file = path.resolve(m.workspace, q.input.file_path);
+  let before = "";
+  try { before = fs.readFileSync(file, "utf8"); } catch { /* nouveau fichier */ }
+  let after: string | undefined;
+  if (q.tool_name === "Write") after = String(q.input.content ?? "");
+  else {
+    let from = String(q.input.old_string ?? ""), to = String(q.input.new_string ?? "");
+    if (!before.includes(from)) [from, to] = [from, to].map((s) => s.replace(/\r?\n/g, "\r\n")) as [string, string];
+    if (before.includes(from)) after = q.input.replace_all ? before.split(from).join(to) : before.replace(from, () => to);
+  }
+  const action = {
+    kind: "write_file", target: file,
+    ...(after === undefined ? { preview: `-${q.input.old_string}\n+${q.input.new_string}` }
+      : { sha256: createHash("sha256").update(after).digest("hex"), preview: diffText(before, after).text }),
+  };
+  const answer = new Promise<{ allow: boolean; reason?: string }>((r) => answers.set(id, r));
+  send({ t: "request", id, action });
+  const a = await answer;
+  if (!a.allow) return deny(`${a.reason ?? "Refusé par X"}. N'essaie pas de contourner ce refus.`);
+  open.add(id);
+  return { behavior: "allow", updatedInput: q.input };
+}

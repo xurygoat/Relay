@@ -7,7 +7,7 @@ const NEXT: Record<TaskState, TaskState[]> = {
   running: ["to_verify", "blocked", "paused", "interrupted", "uncertain", "failed"],
   to_verify: ["awaiting_approval", "failed", "ready", "blocked", "cancelled"],
   awaiting_approval: ["validated", "ready", "to_verify", "cancelled"],
-  validated: [],
+  validated: ["cancelled"],
   blocked: ["ready", "cancelled"],
   paused: ["running", "ready", "cancelled"],
   interrupted: ["running", "ready", "cancelled"],
