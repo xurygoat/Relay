@@ -162,6 +162,9 @@ export class Terminals {
     this.send(id, { type: "resize", cols, rows });
   }
 
+  /** Programmes hôtes des terminaux ouverts, pour les mesurer à part de Relay. */
+  pids(): number[] { return [...this.sessions.values()].flatMap((s) => s.info.state === "active" && s.info.hostPid ? [s.info.hostPid] : []); }
+
   list(project: string) {
     return [...this.sessions.values()].filter(s => s.info.project === project).map(s => ({ ...s.info }));
   }

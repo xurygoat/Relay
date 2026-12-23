@@ -171,7 +171,7 @@ export class App {
     if (!e) {
       if (!fs.existsSync(p.dir)) throw new Refused("missing", `Le dossier ${p.dir} est introuvable. Indique où il est maintenant avec le bouton « … » du projet.`);
       e = Engine.open({
-        dataDir: this.dataDir(id), projectDir: p.dir, adapters: this.adapters,
+        dataDir: this.dataDir(id), dataRoot: this.root, projectDir: p.dir, adapters: this.adapters,
         // Sous Linux, le groupe de processus de l'agent suffit pour le développement.
         ...(process.platform === "win32" ? {
           attach: (pid: number, at: number) => this.attach(pid, at),
@@ -502,7 +502,10 @@ export class App {
       case "cancel": e.cancel(USER, task); return;
       case "restart": e.restart(USER, task); return;
       case "widen": e.widenScope(USER, task, e.outsideWishes(task)); if (e.state.mode === "manual") await e.launch(USER, task); return;
-      case "answer": e.answer(USER, String(a.action), a.allow === true); return;
+      case "answer":
+        if (typeof a.action !== "string" || typeof a.allow !== "boolean") throw new Refused("incomplete", TEXTS.incomplete);
+        e.answer(USER, a.action, a.allow);
+        return;
       case "resolve": e.resolveUncertain(USER, task, a.answers ?? {}, { programClosed: a.programClosed === true }); return;
       case "verify": e.verify(task); return;
       case "runChecks": e.runChecks(USER, task); return;
@@ -526,8 +529,9 @@ export class App {
       case "commit": return e.commit(USER, task, String(a.message ?? ""), String(a.version ?? ""));
       case "mode": if (a.mode !== "auto" && a.mode !== "manual") throw new Refused("incomplete", TEXTS.incomplete); e.setMode(USER, a.mode as Mode); return;
       case "pause": {
-        e.setPaused(USER, a.paused === true);
-        if (a.paused === true) {
+        if (typeof a.paused !== "boolean") throw new Refused("incomplete", TEXTS.incomplete);
+        e.setPaused(USER, a.paused);
+        if (a.paused) {
           e.stopAtlas(USER);
           await Promise.all(Object.keys(e.state.tasks).map((t) => e.stopChecks(USER, t)));
           await Promise.all(Object.values(e.state.tasks).filter((t) => t.activeRun).map((t) => e.stop(USER, t.id).catch(() => {})));
@@ -582,7 +586,10 @@ export class App {
         // Sous Windows seulement : ailleurs, la mémoire du PC est « non disponible ».
         if (process.platform === "win32") this.sampler ??= new ComputerSampler();
         const agents = await this.agentRoots();
-        return e.measures(await this.sampler?.sample({ relay: [root], agents, other: [] }) ?? null);
+        // « Autres » : les tests en cours et les terminaux de X, avec ce qu'ils lancent.
+        const tests = (await Promise.all([...this.engines.values()].map((x) => x.catch(() => null)))).flatMap((x) => x?.checkRoots() ?? []);
+        const terminals = this.terminals.pids().map((pid) => ({ pid, createdFrom: 0, createdThrough: Date.now() }));
+        return e.measures(await this.sampler?.sample({ relay: [root], agents, other: [...tests, ...terminals] }) ?? null);
       }
 
       // Lecture seule, et seulement dans le dossier du projet ouvert.
@@ -670,6 +677,7 @@ export class App {
         canUndo: t.state === "validated" && t.applied?.done === true && t.applied.files.length > 0,
         written: t.applied?.done && !t.undone ? t.applied.files.length : 0,
         points: this.hasPoints(e, t.id),
+        worked: Object.values(s.runs).some((r) => r.taskId === t.id && r.role === "work"),
         canCommit: t.state === "validated" && t.applied?.done === true && t.applied.files.length > 0 && !t.commit && inGit(s.projectDir),
         commit: t.commit?.id.slice(0, 8),
         halfWritten: !!t.applied && !t.applied.done && t.state !== "validated",

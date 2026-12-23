@@ -3,22 +3,28 @@ import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import type { FileChange } from "./types.ts";
-import { fileHash } from "./workspace.ts";
+import { fileHash, isSkippedPath } from "./workspace.ts";
 import { normalizeRelative, realTarget, relativeInside } from "./paths.ts";
 import { diffText } from "./diff.ts";
 
 export interface FileDiff { path: string; kind: "nouveau" | "modifié" | "supprimé"; text: string; added: number; removed: number }
 
+/** Un lien mène ailleurs, ou un autre nom de Windows (GIT~1) désigne un dossier que Relay ne touche jamais. */
+function leaves(project: string, file: string): boolean {
+  try {
+    const target = path.join(project, file);
+    if (fs.lstatSync(target, { throwIfNoEntry: false })?.isSymbolicLink()) return true;
+    const rel = relativeInside(project, realTarget(target));
+    return rel === null || isSkippedPath(rel);
+  } catch { return true; }
+}
+
 /** null si tout peut être écrit. Un fichier déjà à jour est accepté : c'est la suite d'une écriture coupée. */
 export function checkTargets(project: string, files: FileChange[]): { code: "conflict" | "not_applicable"; paths: string[] } | null {
   const odd = files.filter((f) => {
     if (f.after !== null && !/^[0-9a-f]{64}$/.test(f.after)) return true;
-    if (normalizeRelative(f.path) !== f.path) return true;
-    try {
-      const target = path.join(project, f.path);
-      if (fs.lstatSync(target, { throwIfNoEntry: false })?.isSymbolicLink()) return true;
-      return relativeInside(project, realTarget(target)) === null;
-    } catch { return true; }
+    if (normalizeRelative(f.path) !== f.path || isSkippedPath(f.path)) return true;
+    return leaves(project, f.path);
   });
   if (odd.length) return { code: "not_applicable", paths: odd.map((f) => f.path) };
   const moved = files.filter((f) => {
@@ -167,6 +173,7 @@ export function applyFiles(project: string, workspace: string, backup: string, f
 /** Renvoie les fichiers qui empêchent l'annulation. Dans ce cas, rien n'est touché. */
 export function undoFiles(project: string, backup: string, files: FileChange[]): string[] {
   const blocked = files.filter((f) => {
+    if (leaves(project, f.path)) return true;
     const now = safeHash(path.join(project, f.path));
     return (now !== f.after && now !== f.before) || (f.before !== null && safeHash(path.join(backup, f.path)) !== f.before);
   });
@@ -184,6 +191,8 @@ export function filesDiff(olds: string[], workspace: string, files: FileChange[]
   return files.map((f) => {
     const kind = f.before === null ? "nouveau" : f.after === null ? "supprimé" : "modifié";
     const none = (text: string): FileDiff => ({ path: f.path, kind, text, added: 0, removed: 0 });
+    // Suivre un lien montrerait un fichier extérieur. L'approbation refuse aussi ces fichiers.
+    if (f.after !== null && !/^[0-9a-f]{64}$/.test(f.after)) return none("Lien ou fichier spécial : Relay ne l'ouvre pas et ne l'écrira pas dans ton projet.");
     const old = f.before === null ? Buffer.alloc(0) : olds.map((d) => path.join(d, f.path)).filter((p) => safeHash(p) === f.before).map((p) => fs.readFileSync(p))[0];
     if (!old) return none("Ce fichier a changé dans ton projet depuis : l'ancienne version n'est plus disponible.");
     const now = f.after === null ? Buffer.alloc(0) : fs.readFileSync(path.join(workspace, f.path));

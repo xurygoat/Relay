@@ -88,9 +88,10 @@ export const TEXTS = {
   no_undo: "Impossible d'annuler : ces fichiers ont encore changé depuis",
   skipped_dir: "Ce dossier technique n'est pas suivi par Relay",
 } as const;
+const RIGHT_WORDS: Record<string, string> = { write: "modifier les fichiers", test: "lancer les tests", commit: "enregistrer des commits" };
 export const teamRightMissing = (name: string, right: string) =>
-  "Le rôle « " + name + " » n’a pas le droit « " + right + " » demandé par le contrat";
-const requiredRights = (rights: readonly string[]) => rights.length ? " : droits requis « " + rights.join(" », « ") + " »" : "";
+  "Le rôle « " + name + " » n’a pas le droit de " + (RIGHT_WORDS[right] ?? right) + ", demandé par le contrat";
+const requiredRights = (rights: readonly string[]) => rights.length ? " : droits requis « " + rights.map((r) => RIGHT_WORDS[r] ?? r).join(" », « ") + " »" : "";
 export const teamRoleChanged = (name: string, rights: readonly string[]) =>
   "Le rôle « " + name + " » a été supprimé ou renommé" + requiredRights(rights);
 export const teamUnreadable = (name: string, rights: readonly string[]) =>

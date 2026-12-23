@@ -213,7 +213,8 @@ export function monter(racine, actions) {
     genre.disabled = Boolean(role && depart.includes(role.id));
     outils(role ? role.tool ?? "" : donnees.tools[0]?.tool ?? "");
     modeles(role?.model ?? "");
-    for (const entree of cases) entree.checked = role?.rights.includes(entree.value) ?? false;
+    // Un nouveau rôle de développement peut modifier les fichiers, comme quand on le demande par une phrase.
+    for (const entree of cases) entree.checked = role?.rights.includes(entree.value) ?? entree.value === "write";
     montrerDroits();
     if (role && focus) {
       formulaire.scrollIntoView?.({ block: "nearest" });

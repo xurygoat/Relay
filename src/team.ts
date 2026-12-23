@@ -174,11 +174,23 @@ export function launchTeamRefusal(dataDir: string, contract: Contract, kind: "wo
   if (missing) return teamRightMissing(agent.name, missing);
 }
 
-export function assign(team: Team, contract: Contract, roleId: string, chosen?: Pick<AgentRef, "tool" | "model">): Contract {
+/** Le modèle réglé par X ne vaut que pour l'outil du rôle. Sinon, celui que Relay affiche pour l'outil. */
+function modelOf(team: Team, role: TeamRole, tool: string): string | undefined {
+  return (role.tool === tool ? role.model : undefined) ?? team.tools.find((item) => item.tool === tool)?.model;
+}
+
+/** Redonne à un agent du plan l'identifiant et le modèle de son rôle, après un changement d'outil. */
+export function tuned(team: Team, agent: AgentRef): AgentRef {
+  const role = team.roles.find((item) => item.kind !== "plan" && key(item.name) === key(agent.name));
+  if (!role) return agent;
+  const model = modelOf(team, role, agent.tool);
+  return { name: role.name, tool: agent.tool, teamRoleId: role.id, ...(model ? { model } : {}) };
+}
+
+export function assign(team: Team, contract: Contract, roleId: string, chosen?: Pick<AgentRef, "tool">): Contract {
   const role = getRole(team, roleId);
   if (role.kind === "plan") throw refuse("Atlas propose des plans et ne peut pas prendre de tâche.");
-  // Le même outil que celui du rôle garde le modèle réglé par X.
-  const { tool, model } = chosen && chosen.tool !== role.tool ? chosen : role;
+  const { tool } = chosen ?? role;
   if (tool === null || !team.tools.some((item) => item.tool === tool)) throw refuse("L’outil de « " + role.name + " » n’est pas installé ou disponible.");
   const other = role.kind === "review" ? contract.agent : contract.reviewer;
   if (other && key(other.name) === key(role.name)) throw refuse("Le vérificateur doit être différent de l’agent.");
@@ -186,6 +198,7 @@ export function assign(team: Team, contract: Contract, roleId: string, chosen?: 
     const missing = contract.rights.find((right) => !role.rights.includes(right));
     if (missing) throw refuse(teamRightMissing(role.name, missing) + ".");
   }
+  const model = modelOf(team, role, tool);
   const agent: AgentRef = { name: role.name, tool, teamRoleId: role.id, ...(model ? { model } : {}) };
   const proposal = structuredClone(contract);
   if (role.kind === "review") proposal.reviewer = agent;

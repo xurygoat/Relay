@@ -58,7 +58,8 @@ export async function serve(app: App, extra: Extra, port = 0): Promise<{ url: st
     try {
       // Une page web qui détourne un nom de domaine vers ce PC aurait un autre « host ».
       if (q.headers.host !== host) return reply(403, { error: "Adresse refusée" });
-      if (q.headers.origin !== undefined && q.headers.origin !== `http://${host}`) return reply(403, { error: "Demande refusée" });
+      const origin = q.headers.origin;
+      if (origin !== undefined && origin !== `http://${host}`) return reply(403, { error: "Demande refusée" });
       const url = new URL(q.url ?? "/", `http://${host}`);
       const f = q.method === "GET" && Object.hasOwn(FILES, url.pathname) ? FILES[url.pathname] : undefined;
       if (f) {
@@ -81,12 +82,17 @@ export async function serve(app: App, extra: Extra, port = 0): Promise<{ url: st
         if (url.pathname === "/api/status") return reply(200, await extra.status());
         return reply(404, { error: "Introuvable" });
       }
-      if (q.method !== "POST" || q.headers.origin !== `http://${host}` || !q.headers["content-type"]?.startsWith("application/json")) return reply(403, { error: "Demande refusée" });
+      const mime = q.headers["content-type"]?.split(";")[0]?.trim().toLowerCase();
+      if (q.method !== "POST" || origin !== `http://${host}` || mime !== "application/json") return reply(403, { error: "Demande refusée" });
+      const route = /^\/api\/([a-zA-Z]+)$/.exec(q.url ?? "");
+      if (!route) return reply(404, { error: "Introuvable" });
       const chunks: Buffer[] = [];
       let size = 0;
       for await (const c of q) { size += c.length; if (size > MAX_BODY) return reply(413, { error: "Texte trop long" }); chunks.push(c); }
-      const a = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-      const name = url.pathname.replace("/api/", "");
+      let a;
+      try { a = JSON.parse(Buffer.concat(chunks).toString("utf8")); } catch { return reply(400, { error: "JSON invalide" }); }
+      if (!a || typeof a !== "object" || Array.isArray(a)) return reply(400, { error: "Objet attendu" });
+      const name = route[1]!;
       if (name === "pick") return reply(200, { dir: await extra.pickFolder() });
       if (name === "addProject") return reply(200, { project: app.addProject(a.dir) });
       if (name === "createProject") return reply(200, { project: app.createProject(a.parent, a.name) });

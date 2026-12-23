@@ -10,6 +10,7 @@ import { fileURLToPath } from "node:url";
 import type { LaunchContext } from "./adapter.ts";
 import { diffText } from "./diff.ts";
 import { talkTools } from "./exchange.ts";
+import { realTarget } from "./paths.ts";
 import { lastJson, systemPrompt, userPrompt } from "./prompts.ts";
 
 const send = (m: object) => {
@@ -27,7 +28,9 @@ let claude: ChildProcess | undefined;
 
 const input = createInterface({ input: process.stdin });
 input.on("line", (line) => {
-  const m = JSON.parse(line);
+  let m;
+  try { m = JSON.parse(line); } catch { return; }
+  if (!m || typeof m !== "object") return;
   if (m.t === "start") void run(m).catch((e) => finish("failed", e.message));
   if (m.t === "answer") { answers.get(m.id)?.(m); answers.delete(m.id); }
   if (m.t === "note") { notes.push(m); tell?.(m.text); }
@@ -48,10 +51,20 @@ async function finish(t: "done" | "failed", detail: string) {
 
 async function run(m: LaunchContext & { exe: string }) {
   const pipe = process.platform === "win32" ? `\\\\.\\pipe\\relay-${randomUUID()}` : path.join(os.tmpdir(), `relay-${randomUUID()}.sock`);
+  const tools = talkTools(m);
   const permissions = net.createServer((s) => {
-    createInterface({ input: s }).on("line", (l) => {
-      const q = JSON.parse(l);
-      void (q.talk ? exchange(q.talk, q.args) : permission(m, q)).then((r) => s.write(JSON.stringify(r) + "\n"));
+    const request = async (line: string) => {
+      const q = JSON.parse(line);
+      if (!q || typeof q !== "object" || Array.isArray(q)) throw new Error();
+      if (q.talk === undefined) return permission(m, q);
+      if (!tools.some((t) => t.name === q.talk)) return { text: "Outil inconnu." };
+      return exchange(q.talk, q.args);
+    };
+    createInterface({ input: s }).on("line", (line) => {
+      const deny = () => ({ behavior: "deny", message: "Demande de permission invalide." });
+      void request(line).catch(deny).then((r) => {
+        if (s.writable) s.write(JSON.stringify(r) + "\n");
+      });
     });
     s.on("error", () => {});
   });
@@ -177,6 +190,7 @@ async function talk(m: LaunchContext & { exe: string }, pipe: string, session?: 
 
 /** Actions autorisées dont le résultat n'est pas encore arrivé. */
 const open = new Set<string>();
+const asked = new Set<string>();
 
 /** Le moteur transmet au collègue et renvoie sa réponse. */
 function exchange(tool: string, args: unknown): Promise<{ text: string }> {
@@ -188,27 +202,51 @@ function exchange(tool: string, args: unknown): Promise<{ text: string }> {
 
 async function permission(m: LaunchContext, q: { tool_name: string; input: any; tool_use_id?: string }) {
   const deny = (message: string) => ({ behavior: "deny", message });
-  if (m.role !== "work" || !["Write", "Edit"].includes(q.tool_name) || typeof q.input?.file_path !== "string") return deny("Relay n'autorise pas cette action.");
+  if (m.role !== "work" || !["Write", "Edit"].includes(q.tool_name) || typeof q.input?.file_path !== "string" || !q.input.file_path) return deny("Relay n'autorise pas cette action.");
+  if (q.tool_use_id !== undefined && (typeof q.tool_use_id !== "string" || !q.tool_use_id)) return deny("Numéro de demande invalide.");
   const id = q.tool_use_id ?? randomUUID();
+  if (asked.has(id)) return deny("Cette demande a déjà été traitée.");
   const file = path.resolve(m.workspace, q.input.file_path);
+  let real: string;
+  try { real = realTarget(file); } catch { return deny("Chemin refusé."); }
   let before = "";
-  try { before = fs.readFileSync(file, "utf8"); } catch { /* nouveau fichier */ }
+  const existing = fs.statSync(file, { throwIfNoEntry: false });
+  if (existing) {
+    if (!existing.isFile()) return deny("Ce chemin ne désigne pas un fichier.");
+    before = fs.readFileSync(file, "utf8");
+  }
   let after: string | undefined;
-  if (q.tool_name === "Write") after = String(q.input.content ?? "");
-  else {
-    let from = String(q.input.old_string ?? ""), to = String(q.input.new_string ?? "");
+  if (q.tool_name === "Write") {
+    if (typeof q.input.content !== "string") return deny("Contenu invalide.");
+    after = q.input.content;
+  } else {
+    let { old_string: from, new_string: to } = q.input;
+    if (!existing || typeof from !== "string" || !from || typeof to !== "string" ||
+      (q.input.replace_all !== undefined && typeof q.input.replace_all !== "boolean")) return deny("Modification invalide.");
     if (!before.includes(from)) [from, to] = [from, to].map((s) => s.replace(/\r?\n/g, "\r\n")) as [string, string];
     if (before.includes(from)) after = q.input.replace_all ? before.split(from).join(to) : before.replace(from, () => to);
   }
+  if (after === undefined) return deny("Le passage à modifier est introuvable.");
   const action = {
     kind: "write_file", target: file,
-    ...(after === undefined ? { preview: `-${q.input.old_string}\n+${q.input.new_string}` }
-      : { sha256: createHash("sha256").update(after).digest("hex"), preview: diffText(before, after).text }),
+    sha256: createHash("sha256").update(after).digest("hex"), preview: diffText(before, after).text,
   };
+  asked.add(id);
   const answer = new Promise<{ allow: boolean; reason?: string }>((r) => answers.set(id, r));
   send({ t: "request", id, action });
   const a = await answer;
   if (!a.allow) return deny(`${a.reason ?? "Refusé par X"}. N'essaie pas de contourner ce refus.`);
+  const changed = () => {
+    try {
+      return realTarget(file) !== real ||
+        (fs.statSync(file, { throwIfNoEntry: false }) ? fs.readFileSync(file, "utf8") : null) !== (existing ? before : null);
+    } catch { return true; }
+  };
+  if (changed()) {
+    const detail = "Le fichier a changé depuis l'aperçu.";
+    send({ t: "finished", id, ok: false, detail });
+    return deny(detail);
+  }
   open.add(id);
   return { behavior: "allow", updatedInput: q.input };
 }

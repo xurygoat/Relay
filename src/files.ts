@@ -3,7 +3,7 @@ import type { BigIntStats, Dirent } from "node:fs";
 import path from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { isSecret, normalizeRelative } from "./paths.ts";
-import { SKIP } from "./workspace.ts";
+import { isSkippedPath } from "./workspace.ts";
 
 const MO = 1024 * 1024;
 const MAX_RESULTATS = 500;
@@ -28,23 +28,19 @@ interface Occurrence {
 
 type Lecture = { texte: string; coupe: boolean } | { message: string };
 
-function ignorer(chemin: string) {
-  return chemin.split("/").some((segment) => SKIP.has(segment.toLowerCase()));
-}
-
 function cacher(chemin: string) {
   return chemin.split("/").some(isSecret);
 }
 
 async function resoudre(racine: string, relatif: string) {
   const chemin = normalizeRelative(relatif);
-  if (chemin === null || ignorer(chemin)) throw new Error(INACCESSIBLE);
+  if (chemin === null || isSkippedPath(chemin)) throw new Error(INACCESSIBLE);
   if (cacher(chemin)) return null;
   const cible = await fs.realpath(path.resolve(racine, chemin));
   const prefixe = racine.endsWith(path.sep) ? racine : racine + path.sep;
   if (cible !== racine && !cible.startsWith(prefixe)) throw new Error(INACCESSIBLE);
   const depuisRacine = cible.slice(prefixe.length).split(path.sep).join("/");
-  if (ignorer(depuisRacine)) throw new Error(INACCESSIBLE);
+  if (isSkippedPath(depuisRacine)) throw new Error(INACCESSIBLE);
   return cacher(depuisRacine) ? null : cible;
 }
 
@@ -130,7 +126,7 @@ export async function readFile(root: string, rel: string): Promise<Lecture> {
 }
 
 function entree(parent: string, e: Dirent): Entree | null {
-  if (ignorer(e.name) || (!e.isDirectory() && !e.isFile())) return null;
+  if (isSkippedPath(e.name) || (!e.isDirectory() && !e.isFile())) return null;
   const chemin = parent === "." ? e.name : parent + "/" + e.name;
   if (normalizeRelative(chemin) !== chemin) return null;
   return { nom: e.name, chemin, dossier: e.isDirectory(), secret: cacher(chemin) };

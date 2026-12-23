@@ -5,6 +5,8 @@ import type { Actor, EventRecord, StateChange } from "./types.ts";
 import { redact } from "./redact.ts";
 
 const sha = (s: string) => createHash("sha256").update(s).digest("hex");
+// Pas les dates : un antivirus ou une sauvegarde peut les changer sans toucher au contenu.
+const stamp = (s: fs.BigIntStats) => `${s.dev}:${s.ino}:${s.size}`;
 
 /**
  * Journal en ajout seul : une ligne JSON par événement, écrite sur le disque avant toute suite.
@@ -15,6 +17,7 @@ export class Journal {
   /** Fin de ligne coupée par un crash, mise de côté à l'ouverture. */
   repaired: string | null = null;
   private fd = -1;
+  private written = "";
   private seq = 0;
   private last = "";
   private broken = false;
@@ -43,6 +46,7 @@ export class Journal {
       fs.truncateSync(this.file, end);
     }
     this.fd = fs.openSync(this.file, "a");
+    this.written = stamp(fs.fstatSync(this.fd, { bigint: true }));
     return records;
   }
 
@@ -53,10 +57,13 @@ export class Journal {
     })));
     const record: EventRecord = { ...body, sum: sha(JSON.stringify(body)) };
     try {
+      const current = fs.statSync(this.file, { bigint: true, throwIfNoEntry: false });
+      if (!current || stamp(current) !== this.written) throw new Error("Journal modifié pendant l'ouverture de Relay");
       const line = Buffer.from(JSON.stringify(record) + "\n");
       let done = 0;
       while (done < line.length) done += fs.writeSync(this.fd, line, done);
       fs.fsyncSync(this.fd);
+      this.written = stamp(fs.fstatSync(this.fd, { bigint: true }));
     } catch (e) {
       // La ligne est peut-être à moitié écrite : ne rien ajouter derrière.
       this.broken = true;

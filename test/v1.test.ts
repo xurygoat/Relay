@@ -188,6 +188,13 @@ test("La V1 est réussie si : le parcours de X, de la demande à la validation",
     untouched("après la coupure");
   });
 
+  // Sans isolation prouvée, le clic sur « Lancer les tests » ne lance rien : X doit accepter de s'en passer.
+  const runT1 = async () => {
+    await relay.act("runChecks", { task: "T1" });
+    const v = await relay.wait("l'isolation de T1 décidée", (v) => task(v, "T1").checkIsolation?.level === "isolé" || (!task(v, "T1").checking && task(v, "T1").checksWithoutIsolation.length));
+    const [check] = task(v, "T1").checksWithoutIsolation;
+    if (check) await relay.act("runCheckWithoutIsolation", { task: "T1", checkId: check.checkId });
+  };
   const proofs = async () => (await relay.act("diff", { task: "T1" })).proofs.map((p: any) => [p.kind, p.status]);
   await step("4 bis. Relay est aussi tué pendant un test du projet", async () => {
     assert.equal(relay.journal().filter((e) => e.type === "check.started").length, 0, "aucun test sans l'accord de X");
@@ -196,7 +203,7 @@ test("La V1 est réussie si : le parcours de X, de la demande à la validation",
     const trace = () => { try { return fs.readdirSync(root, { recursive: true, encoding: "utf8" }).find((f) => path.basename(f) === "trace-du-test.txt"); } catch { return undefined; } };
     let pid = 0;
     fs.writeFileSync(slow, "");
-    await relay.act("runChecks", { task: "T1" });
+    await runT1();
     await relay.wait("le test commencé", () => { const f = trace(); pid = f ? Number(fs.readFileSync(path.join(root, f), "utf8")) : 0; return pid > 0; });
     await relay.kill();
     if (process.platform === "win32") {
@@ -211,7 +218,7 @@ test("La V1 est réussie si : le parcours de X, de la demande à la validation",
     assert.deepEqual([task(v, "T1").state, task(v, "T1").checking, task(v, "T1").checks], ["to_verify", false, ["node test/menu.mjs"]], "le test coupé ne compte pas comme réussi");
     await sleep(300);
     assert.equal(relay.journal().filter((e) => e.type === "check.started").length, 1, "le test n'est pas relancé sans X");
-    await relay.act("runChecks", { task: "T1" });
+    await runT1();
     await relay.wait("le test réussi", (v) => !task(v, "T1").checks.length && !task(v, "T1").checking);
     assert.deepEqual(await proofs(), [["manual", "non testé"], ["command", "réussi"]]);
     assert.ok(!fs.existsSync(relay.copy("T1", "trace-du-test.txt")), "le test ne salit pas la copie de l'agent");
@@ -243,7 +250,7 @@ test("La V1 est réussie si : le parcours de X, de la demande à la validation",
     await relay.wait("le second avis", (v) => !task(v, "T1").active && !task(v, "T1").toReview);
     assert.equal(task(await relay.view(), "T1").state, "to_verify", "l'avis ne remplace pas le test");
     await relay.refused("approve", { task: "T1" }, /état/);
-    await relay.act("runChecks", { task: "T1" });
+    await runT1();
     await relay.state("T1", "awaiting_approval");
     const prints = relay.journal().filter((e) => e.type === "evidence.added" && e.data.taskId === "T1" && e.data.evidence.kind === "review").map((e) => e.data.evidence.fingerprint);
     assert.equal(new Set(prints).size, 2, "chaque avis porte sur sa version exacte");

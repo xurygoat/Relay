@@ -16,7 +16,7 @@ import { apply, emptyState } from "./state.ts";
 import { canMove, LAUNCHABLE } from "./states.ts";
 import { missingFields } from "./contract.ts";
 import { decide } from "./permissions.ts";
-import { inScope } from "./paths.ts";
+import { inScope, realTarget, relativeInside } from "./paths.ts";
 import { changedFiles, fileHash, fingerprint, listPoints, prepareWorkspace, restorePoint, savePoint, snapshot, type Snapshot } from "./git-workspace.ts";
 import { prepareWorkspace as copyProject } from "./workspace.ts";
 import { conflicts } from "./git-diff.ts";
@@ -25,11 +25,11 @@ import { Memoire, forPrompt, proposer, type ResultatMemoire, type SaisieMemoire 
 import { measures, type groupComputer, type ProcessRoot } from "./measures.ts";
 import { proposeDue, timeline } from "./timeline.ts";
 import { applyFiles, checkTargets, clearWriteReceipts, filesDiff, undoFiles, type FileDiff } from "./project.ts";
-import { assignDefaultRole, BAD_PLAN, editPlan, toContracts, withoutTask, type PlannedTask, type TaskChange } from "./plan.ts";
+import { assignDefaultRole, BAD_PLAN, defaultReviewer, editPlan, toContracts, withoutTask, type PlannedTask, type TaskChange } from "./plan.ts";
 import { filesForTask, withAttachments } from "./attachments.ts";
 import { capNotice } from "./cap-notice.ts";
 import { briefing, problems } from "./briefing.ts";
-import { launchTeamRefusal } from "./team.ts";
+import { launchTeamRefusal, readTeam } from "./team.ts";
 import { heldBy, nextLaunches, report, situation, type Launch } from "./follow.ts";
 import { lastJson } from "./prompts.ts";
 import { readCall, readOpinion, readRuling, noteText, replyBriefing, REPLY_MS, ROUNDS, TALK, toAgent, type Colleagues, type ReplyAs } from "./exchange.ts";
@@ -47,6 +47,7 @@ const ENGINE: Actor = { kind: "engine", name: "Relay" };
 const MAX_PARALLEL = 2;
 const MAX_LINE = 1_000_000;
 const MAX_MEMORY = 3;
+const PROTECTED_DATA = "Relay protège ses fichiers de données";
 /** Signe d'Atlas devant une question à X. Relay le note au journal et ne le montre pas. */
 const ASKS = /^[ \t]*(?:\*\*)?QUESTION[ \t]*(?:\*\*)?[ \t]*:[ \t]*(?:\*\*)?[ \t]*(?=\S)/mu;
 
@@ -89,6 +90,8 @@ interface Live {
 
 export interface Options {
   dataDir: string;
+  /** Dossier commun de Relay, quand les données sont réparties par projet. */
+  dataRoot?: string;
   projectDir: string;
   adapters: Record<string, Adapter>;
   onEvent?: (e: EventRecord) => void;
@@ -135,6 +138,7 @@ export class Engine {
   private ghosts: Run[] = [];
   private ghostTimer?: ReturnType<typeof setTimeout>;
   private closing = false;
+  private testRoots = new Set<ProcessRoot>();
   /** Tests du projet en cours, par tâche. */
   private checking = new Map<string, { abort: AbortController; finished: Promise<void>; automatic: boolean }>();
   private attemptedChecks = new Map<string, string>();
@@ -151,7 +155,8 @@ export class Engine {
     const data = fs.realpathSync.native(opt.dataDir);
     const rel = path.relative(projectDir, data);
     if (rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel))) throw new Error("Le dossier de données doit être hors du projet");
-    const engine = new Engine({ ...opt, projectDir, dataDir: data });
+    const dataRoot = opt.dataRoot === undefined ? data : fs.realpathSync.native(opt.dataRoot);
+    const engine = new Engine({ ...opt, projectDir, dataDir: data, dataRoot });
     engine.unlock = await lock(data);
     try {
       const old = engine.journal.open();
@@ -234,6 +239,8 @@ export class Engine {
   }
 
   agentRoots(): ProcessRoot[] { return [...this.live.values()].flatMap((l) => l.root ?? []); }
+  /** Programmes de test en cours, mesurés à part de Relay et des agents. */
+  checkRoots(): ProcessRoot[] { return [...this.testRoots]; }
 
   private workMs(l: Live) {
     const now = performance.now();
@@ -306,7 +313,7 @@ export class Engine {
     let tasks: PlannedTask[];
     try {
       tasks = said?.to
-        ? made.tasks.map((t) => ({ ...t, contract: this.opt.assign?.(said.to, t.contract) ?? t.contract }))
+        ? made.tasks.map((t) => ({ ...t, contract: defaultReviewer(readTeam(this.opt.dataDir, this.atlasTools), this.opt.assign?.(said.to, t.contract) ?? t.contract) }))
         : assignDefaultRole(made.tasks, this.opt.dataDir, run.agent, this.atlasTools);
     } catch (e) {
       if (e instanceof Refused && e.code === "team") {
@@ -338,7 +345,7 @@ export class Engine {
   /** X modifie une tâche du plan avant de l'accepter. L'ancienne version reste dans le journal. */
   editPlanTask(actor: Actor, planId: string, taskId: string, change: TaskChange, tools: ToolInfo[]) {
     this.userOnly(actor);
-    this.savePlan(actor, planId, taskId, (tasks) => editPlan(tasks, taskId, change, tools));
+    this.savePlan(actor, planId, taskId, (tasks) => editPlan(tasks, taskId, change, tools, readTeam(this.opt.dataDir, tools)));
   }
 
   removePlanTask(actor: Actor, planId: string, taskId: string) {
@@ -562,19 +569,24 @@ export class Engine {
 
   private followed() { return { launching: new Set([...this.launching, ...this.checking.keys(), ...this.haunted()]), needsReview: (t: Task) => this.needsReview(t), needsChecks: (t: Task) => this.pendingChecks(t).length > 0 }; }
 
-  /** Tâches dont un ancien collègue n'est pas encore fermé. */
+  /** Tâches dont un ancien agent en lecture n'est pas encore fermé. */
   private haunted(): string[] {
-    this.ghosts = this.ghosts.filter((r) => isAlive(r.pid!, r.startedAt));
-    return this.ghosts.map((r) => r.taskId);
+    return this.ghosts.filter((r) => isAlive(r.pid!, r.startedAt)).map((r) => r.taskId);
   }
 
   private watchGhosts() {
-    const before = this.ghosts.length;
-    if (!before) return;
+    if (!this.ghosts.length) return;
     this.ghostTimer = setTimeout(() => {
-      this.haunted();
+      const before = new Set(this.ghosts.map((r) => r.taskId));
+      this.ghosts = this.ghosts.filter((r) => isAlive(r.pid!, r.startedAt));
+      for (const r of this.ghosts) before.delete(r.taskId);
+      for (const taskId of before) {
+        if (this.task(taskId).state !== "to_verify") continue;
+        try { this.verify(taskId); }
+        catch (e) { console.error(`Vérification de la tâche ${taskId} impossible :`, e); }
+      }
       this.watchGhosts();
-      if (this.ghosts.length < before) this.opt.onChecks?.();
+      if (before.size) this.opt.onChecks?.();
     }, 1000).unref();
   }
 
@@ -801,6 +813,21 @@ export class Engine {
     }).trim();
   }
 
+  private dataWriteRefusal(taskId: string, request: ActionRequest): string | undefined {
+    if (request.kind !== "write_file" && request.kind !== "delete_file") return;
+    const workspace = this.workspace(taskId);
+    const target = path.resolve(workspace, request.target);
+    const protectedPath = (file: string) => {
+      const rel = path.relative(workspace, file);
+      const insideCopy = rel !== "" && !path.isAbsolute(rel) && rel.split(path.sep)[0] !== "..";
+      return !insideCopy && (relativeInside(this.opt.dataDir, file) !== null
+        || relativeInside(this.opt.dataRoot ?? this.opt.dataDir, file) !== null);
+    };
+    try {
+      if (protectedPath(target) || protectedPath(realTarget(target))) return PROTECTED_DATA;
+    } catch { return TEXTS.bad_path; }
+  }
+
   private onRequest(run: Run, live: Live, actionId: string, request: ActionRequest, me: Actor) {
     const t = this.task(run.taskId);
     const d = live.stopping
@@ -810,10 +837,13 @@ export class Engine {
         contract: t.contracts[run.contractVersion - 1]!, mode: this.state.mode, role: run.role,
         workspace: this.workspace(run.taskId), protectionVerified: run.protectionVerified,
       });
-    this.record("action.requested", me, { runId: run.id, taskId: run.taskId, actionId, request, verdict: d.verdict, code: d.code, reason: TEXTS[d.code] });
-    if (d.verdict === "ask") live.waitingSince ??= performance.now();
-    if (d.verdict === "allow") this.startAction(live, this.state.actions[actionId]!);
-    else if (d.verdict === "deny") this.send(live, { t: "answer", id: this.localId(actionId), allow: false, reason: TEXTS[d.code] });
+    const refusal = d.verdict === "deny" ? undefined : this.dataWriteRefusal(run.taskId, request);
+    const verdict = refusal ? "deny" : d.verdict;
+    const reason = refusal ?? TEXTS[d.code];
+    this.record("action.requested", me, { runId: run.id, taskId: run.taskId, actionId, request, verdict, code: refusal ? "bad_path" : d.code, reason });
+    if (verdict === "ask") live.waitingSince ??= performance.now();
+    if (verdict === "allow") this.startAction(live, this.state.actions[actionId]!);
+    else if (verdict === "deny") this.send(live, { t: "answer", id: this.localId(actionId), allow: false, reason });
     this.stopIfSafe(run.id, live);
   }
 
@@ -832,8 +862,10 @@ export class Engine {
 
   /** La même opération a-t-elle déjà été faite, ou peut-être faite, pour cette tâche ? */
   alreadyTried(a: Action): boolean {
+    // Un agent récrit souvent le même fichier de sa copie : une écriture réussie n'est pas un risque.
     return Object.values(this.state.actions).some((o) => o.id !== a.id && o.taskId === a.taskId
-      && o.request.kind === a.request.kind && o.request.target === a.request.target && ["done", "uncertain"].includes(o.status));
+      && o.request.kind === a.request.kind && o.request.target === a.request.target
+      && (o.status === "uncertain" || o.status === "done" && a.request.kind !== "write_file"));
   }
 
   answer(actor: Actor, actionId: string, allow: boolean) {
@@ -841,7 +873,9 @@ export class Engine {
     const a = Object.hasOwn(this.state.actions, actionId) ? this.state.actions[actionId] : undefined;
     const live = a && this.live.get(a.runId);
     if (a?.status !== "waiting" || !live || live.result) throw this.refuse("unknown_action");
-    const reason = allow ? TEXTS.accepted_by_user : TEXTS.refused_by_user;
+    const refusal = allow ? this.dataWriteRefusal(a.taskId, a.request) : undefined;
+    if (refusal) allow = false;
+    const reason = refusal ?? (allow ? TEXTS.accepted_by_user : TEXTS.refused_by_user);
     this.record("action.answered", actor, { runId: a.runId, taskId: a.taskId, actionId, allow, reason });
     this.resumed(a.runId, live);
     if (allow) this.startAction(live, a);
@@ -1283,8 +1317,9 @@ export class Engine {
       catch (e) { console.error(`Reprise de la tâche ${run.taskId} impossible :`, e); }
     }
     this.cutExchanges(() => true);
-    // Un collègue lit encore la copie : la tâche attend sa fin.
-    this.ghosts = Object.values(this.state.runs).filter((r) => r.role === "reply" && r.ended?.outcome === "crash" && alive(r));
+    // Un agent en lecture peut encore utiliser la copie : la tâche attend sa fin.
+    this.ghosts = Object.values(this.state.runs).filter((r) =>
+      (r.role === "reply" || r.role === "review") && r.ended?.outcome === "crash" && alive(r));
     this.record("engine.recovered", ENGINE, { runs: lost.map((r) => r.id), repaired: this.journal.repaired });
     for (const t of Object.values(this.state.tasks)) if (t.checking) {
       const detail = "Relay s’est arrêté pendant la vérification. Relance le test pour reprendre.";
@@ -1303,7 +1338,7 @@ export class Engine {
     tidyChecksDir(this.opt.dataDir);
     // Travail fini mais pas vérifié : seule la vérification est relancée.
     for (const t of Object.values(this.state.tasks)) {
-      if (t.state !== "to_verify" || this.restoring(t.id)) continue;
+      if (t.state !== "to_verify" || this.restoring(t.id) || this.haunted().includes(t.id)) continue;
       try { this.verify(t.id); }
       catch (e) { console.error(`Vérification de la tâche ${t.id} impossible :`, e); }
     }
@@ -1334,6 +1369,7 @@ export class Engine {
   /** Seules des vérifications en lecture, faites par le moteur : elles peuvent être refaites sans risque. */
   verify(taskId: string) {
     const t = this.task(taskId);
+    if (this.haunted().includes(taskId)) throw this.refuse("program_alive");
     if (t.state !== "to_verify" || t.activeRun) throw this.refuse("bad_state");
     if (this.checking.has(taskId)) throw this.refuse("checking");
     if (this.restoring(taskId)) throw this.refuse("restoring");
@@ -1440,6 +1476,7 @@ export class Engine {
   private checkable(actor: Actor, taskId: string) {
     this.userOnly(actor);
     const t = this.task(taskId);
+    if (this.haunted().includes(taskId)) throw this.refuse("program_alive");
     if (this.checking.has(taskId)) throw this.refuse("checking");
     if (t.activeRun || this.launching.has(taskId)) throw this.refuse("already_running");
     if (this.restoring(taskId)) throw this.refuse("restoring");
@@ -1478,8 +1515,9 @@ export class Engine {
             isolation("bloqué", "L’adresse d’essai a changé pendant la vérification.");
             break;
           }
-          if (!verdict.launch && (required || actor.kind === "engine" || verdict.needsConsent)) {
-            isolation("bloqué", `${verdict.reason} ${required ? "Ce contrat exige l’isolation." : "À toi de lancer ce test sans isolation."}`, verdict.needsConsent);
+          // Le code testé vient d'un agent : sans isolation, il aurait tous les droits de X. Seul un accord exprès le permet.
+          if (!verdict.launch && !withoutIsolation) {
+            isolation("bloqué", `${verdict.reason} ${required ? "Ce contrat exige l’isolation." : "Sans isolation, il aurait tous tes droits sur ce PC. À toi de lancer ce test sans isolation."}`, required ? undefined : true);
             continue;
           }
           const level = verdict.launch ? "isolé" : "sans isolation";
@@ -1488,7 +1526,15 @@ export class Engine {
           if (t.state === "failed") this.record("task.changed", actor, { taskId }, { taskId, to: "to_verify", reason: TEXTS.checks_again });
           this.record("check.started", actor, { ...data, level, reason: verdict.reason });
           ran = true;
-          let r = await runCheck(proof, { workspace: copy, launch: verdict.launch ?? normal, signal, disposable: true, isolated: !!verdict.launch });
+          const root: ProcessRoot = { pid: 0, createdFrom: Date.now(), createdThrough: 0 };
+          const launch: CheckLaunch = (file, args, options) => {
+            const started = (verdict.launch ?? normal)(file, args, options);
+            if (started.child.pid) this.testRoots.add(Object.assign(root, { pid: started.child.pid, createdThrough: Date.now() }));
+            return started;
+          };
+          let r: Awaited<ReturnType<typeof runCheck>>;
+          try { r = await runCheck(proof, { workspace: copy, launch, signal, disposable: true, isolated: !!verdict.launch }); }
+          finally { this.testRoots.delete(root); }
           if (fingerprint(snapshot(dir)) !== fingerprint(snap)) r = { ...r, ok: null, detail: "La copie de la tâche a changé pendant ce test, son résultat ne compte pas." };
           const output = r.output.trim().slice(-4000);
           const detail = `${level}. ${verdict.reason} ${r.detail}`;
@@ -1535,6 +1581,7 @@ export class Engine {
   approve(actor: Actor, taskId: string) {
     this.userOnly(actor);
     const t = this.task(taskId);
+    if (this.haunted().includes(taskId)) throw this.refuse("program_alive");
     if (t.state !== "awaiting_approval") throw this.refuse("bad_state");
     if (this.restoring(taskId)) throw this.refuse("restoring");
     const fresh = this.freshEvidence(t);
@@ -1642,6 +1689,7 @@ export class Engine {
 
   private quiet(taskId: string): Task {
     const t = this.task(taskId);
+    if (this.haunted().includes(taskId)) throw this.refuse("program_alive");
     if (this.checking.has(taskId)) throw this.refuse("checking");
     if (t.activeRun || this.launching.has(taskId) || t.applied || ["draft", "uncertain", "validated", "cancelled"].includes(t.state)) throw this.refuse("bad_state");
     return t;

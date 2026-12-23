@@ -209,7 +209,7 @@ export async function runCheck(spec: CommandProof, { workspace, launch, onOutput
   stderr.end();
   const text = output.text();
   onOutput?.(text);
-  const ok = stopError !== undefined || code === null || missing || before === null || (changed !== false && !disposable) ? null : code === 0;
+  const ok = stopError !== undefined || code === null || missing || changed === null || (changed && !disposable) ? null : code === 0;
   return {
     ok, code, durationMs: Math.round(performance.now() - started), output: text,
     before, after, changed, detail: redact(detail.trim() || (ok ? "Commande réussie." : "Commande échouée.")),

@@ -13,7 +13,7 @@ import type { Contract } from "../src/types.ts";
 import { spawn } from "node:child_process";
 import { Journal } from "../src/journal.ts";
 import { openJobs } from "../src/job.ts";
-import { contract, events, good, open, ready, sandbox, until } from "./helpers.ts";
+import { contract, events, good, open, ready, sandbox, until, runUnisolated } from "./helpers.ts";
 
 const nova = { name: "Nova", version: 1 };
 const code = (c: string) => (e: any) => e.code === c;
@@ -532,7 +532,7 @@ test("messages en attente : jamais coupés, et rien n'est proposé à X avant le
   // Sous Windows, un test du projet ne part que dans un groupe de processus.
   const jobs = await openJobs();
   (e as any).opt.attach = (pid: number, at: number) => jobs.attach(pid, at);
-  e.runChecks(USER, id);
+  await runUnisolated(e, id);
   await until(() => e.state.tasks[id]!.state === "failed");
   e.tellAgent(USER, id, "Garde le titre.", nova);
   e.skipChecks(USER, id);

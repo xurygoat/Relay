@@ -3,12 +3,11 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { isSecret, normalizeRelative, realTarget, relativeInside } from "./paths.ts";
-import { checkSize, fileHash, SKIP, TooBig, type Snapshot } from "./workspace.ts";
+import { checkSize, fileHash, isSkippedPath, TooBig, type Snapshot } from "./workspace.ts";
 
 export { changedFiles, checkSize, fileHash, fingerprint, SKIP, TooBig, type Snapshot } from "./workspace.ts";
 
 const repo = (dir: string) => path.resolve(dir) + ".relay-git";
-const skip = (name: string) => SKIP.has(name.toLowerCase());
 const pending = (dir: string) => path.join(repo(dir), "restauration.json");
 const unavailable = "Les points de retour sont indisponibles pour cette copie. Vérifie Git et le PATH.";
 class GitError extends Error {}
@@ -18,7 +17,7 @@ export function snapshot(root: string): Snapshot {
   const out: Snapshot = Object.create(null);
   function walk(dir: string, prefix: string) {
     for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
-      if (skip(e.name)) continue;
+      if (isSkippedPath(e.name)) continue;
       const p = path.join(dir, e.name), rel = prefix + e.name;
       if (e.isSymbolicLink()) out[rel] = "lien:" + fs.readlinkSync(p);
       else if (e.isDirectory()) walk(p, rel + "/");
@@ -63,7 +62,7 @@ function inventory(root: string, restoring = false) {
   function walk(prefix: string) {
     for (const e of fs.readdirSync(path.join(root, prefix), { withFileTypes: true })) {
       const p = prefix + e.name;
-      if (skip(e.name) || isSecret(p)) {
+      if (isSkippedPath(e.name) || isSecret(p)) {
         for (let d = path.posix.dirname(p); d !== "."; d = path.posix.dirname(d))
           protectedDirs.add(d.toLowerCase());
         continue;
@@ -146,7 +145,7 @@ export function prepareWorkspace(project: string, dest: string, baseFile?: strin
       const rel = path.relative(project, src);
       if (!rel) return true;
       const stat = fs.lstatSync(src);
-      return !skip(path.basename(src)) && !isSecret(rel) && (stat.isFile() || stat.isDirectory());
+      return !isSkippedPath(path.basename(src)) && !isSecret(rel) && (stat.isFile() || stat.isDirectory());
     },
   });
   const base = snapshot(tmp);
@@ -198,7 +197,7 @@ export function listPoints(dir: string) {
 
 function validPath(p: string) {
   if (normalizeRelative(p) !== p || p === "." || /[\\\r\n]/.test(p) ||
-      p.split("/").some(s => skip(s) || isSecret(s)))
+      isSkippedPath(p) || p.split("/").some(s => isSecret(s)))
     throw new Error("Chemin interdit dans le point : " + p);
   return p;
 }

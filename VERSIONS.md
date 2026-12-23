@@ -2,7 +2,27 @@
 
 Chaque version reste dans [sa branche](https://github.com/xurygoat/Relay/branches/all?query=versions).
 
-> **Versions 0.1.0 à 0.3.0 :** lance les tests seulement avec `npm test`. La commande `node --test` seule peut aussi lancer un essai avec un vrai modèle, qui utilise ton quota Claude. Corrigé dans la 0.3.1.
+> **Utilise la 0.6.2 ou une version plus récente.** Les versions d'avant ont deux défauts de sécurité graves : un agent pouvait écrire dans le dossier `.git`, et « Annuler » pouvait supprimer un fichier hors du projet. Elles restent ici pour l'historique.
+>
+> **Versions 0.1.0 à 0.3.0 :** lance les tests seulement avec `npm test`. La commande `node --test` seule peut aussi lancer un essai avec un vrai modèle, qui utilise ton quota Claude.
+
+## v0.6.2 : Sécurité renforcée, et modèle réglé pour chaque rôle
+
+- Sécurité, grave : un autre nom de Windows pour le dossier `.git` (`GIT~1`) permettait à un agent d'écrire dans ce dossier. C'est refusé, dans la copie comme dans le projet.
+- Sécurité, grave : « Annuler » ne peut plus supprimer un fichier hors du projet quand un dossier est devenu une jonction.
+- « Lancer les tests » ne lance plus rien sans isolation prouvée. Relay dit pourquoi et propose « Relancer sans isolation », avec une confirmation.
+- Un agent ne peut plus demander à écrire dans les données de Relay. Si un fichier change entre l'aperçu et l'accord, l'écriture est refusée.
+- Le modèle réglé pour chaque rôle est utilisé partout, y compris pour le vérificateur choisi par un plan.
+- « Voir les changements » est disponible avant un test et après une coupure. Une réécriture normale n'est plus annoncée comme « peut-être déjà faite ».
+- Testé sous Windows, isolation réelle comprise : 627 tests, 626 réussis, aucun échec, 1 ignoré (liens symboliques). Les agents y sont simulés ou utilisent de faux modèles.
+
+Limites connues :
+
+- La collaboration n'a pas été essayée avec de vrais modèles.
+- Un test relancé sans isolation a tous les droits de l'utilisateur sur le PC.
+- Un projet placé dans AppData, ou un dossier `node_modules` vide, n'a pas d'isolation prouvée.
+- Une ligne de code comme `connectionString = config.database` est masquée à l'affichage, même sans secret.
+- Une version plus ancienne que la 0.6 ne peut pas relire les données créées par celle-ci : garder une copie du dossier de données avant de changer de version.
 
 ## v0.6.1 : Cinq petits défauts corrigés
 

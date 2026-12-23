@@ -11,7 +11,7 @@ import { checkCopy, checksDir, dropCheckCopy, launcher, parseCommand } from "../
 import { editPlan, toContracts } from "../src/plan.ts";
 import { openJobs, type Jobs } from "../src/job.ts";
 import type { Contract } from "../src/types.ts";
-import { contract, events, good, open, ready, sandbox, until } from "./helpers.ts";
+import { contract, events, good, open, ready, runUnisolated, sandbox, until } from "./helpers.ts";
 
 let jobs: Promise<Jobs> | undefined;
 const attach = async (pid: number, at: number) => (await (jobs ??= openJobs())).attach(pid, at);
@@ -59,7 +59,7 @@ test("rien ne part sans X, même en automatique, puis une réussite permet la va
   assert.throws(() => e.runChecks(ATLAS, id), /Seul X/);
   assert.throws(() => e.approve(USER, id), /Impossible/);
 
-  e.runChecks(USER, id);
+  await runUnisolated(e, id);
   assert.throws(() => e.runChecks(USER, id), /tests du projet tournent/);
   assert.throws(() => e.cancel(USER, id), /tests du projet tournent/);
   await e.checksSettled(id);
@@ -78,7 +78,7 @@ test("rien ne part sans X, même en automatique, puis une réussite permet la va
 test("un test raté va à l'agent avec sa sortie, et X peut continuer sans lui", async () => {
   const base = sandbox();
   const { e, id } = await worked(base, `console.log("la raison"); process.exit(2)`);
-  e.runChecks(USER, id); await e.checksSettled(id);
+  await runUnisolated(e, id); await e.checksSettled(id);
   const t = e.state.tasks[id]!;
   assert.equal(t.state, "failed");
   assert.match(t.evidence.at(-1)!.detail, /la raison/);
@@ -100,7 +100,7 @@ test("un programme introuvable n'est ni une réussite ni un échec", async () =>
   const id = ready(e, { proofs: [...contract().proofs, parseCommand("programme-inconnu-de-relay")] });
   e.setMode(USER, "auto");
   await e.launch(USER, id); await e.settled(id);
-  e.runChecks(USER, id); await e.checksSettled(id);
+  await runUnisolated(e, id); await e.checksSettled(id);
   assert.equal(e.state.tasks[id]!.state, "to_verify");
   assert.match(e.state.tasks[id]!.evidence.at(-1)!.detail, /introuvable/);
   await e.close();
@@ -110,7 +110,7 @@ test("arrêter les tests ferme aussi ce qu'ils ont lancé", async () => {
   const base = sandbox(), pidFile = path.join(base, "pid").replaceAll("\\", "/");
   const child = `const c = require("child_process").spawn(process.execPath, ["-e", "setTimeout(()=>{},60000)"], { stdio: "ignore" }); require("fs").writeFileSync(${JSON.stringify(pidFile)}, String(c.pid)); setTimeout(()=>{},60000)`;
   const { e, id } = await worked(base, child);
-  e.runChecks(USER, id);
+  await runUnisolated(e, id);
   await until(() => fs.existsSync(pidFile) && fs.readFileSync(pidFile, "utf8"));
   const pid = Number(fs.readFileSync(pidFile, "utf8"));
   await e.stopChecks(USER, id);
@@ -149,7 +149,7 @@ test("sans groupe fermé, le test n'est pas lancé", async () => {
   e.setMode(USER, "auto");
   await e.launch(USER, id); await e.settled(id);
   (e as any).opt.attach = async () => { throw new Error("groupe refusé"); };
-  e.runChecks(USER, id); await e.checksSettled(id);
+  await runUnisolated(e, id); await e.checksSettled(id);
   assert.match(e.state.tasks[id]!.evidence.at(-1)!.detail, /groupe refusé/);
   assert.equal(e.state.tasks[id]!.state, "to_verify");
   assert.ok(!fs.existsSync(mark));

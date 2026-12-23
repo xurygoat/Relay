@@ -5,7 +5,7 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { isSecret, normalizeRelative } from "./paths.ts";
-import { fileHash, SKIP } from "./workspace.ts";
+import { fileHash, isSkippedPath } from "./workspace.ts";
 import { Refused, type FileChange } from "./types.ts";
 
 export interface CommitPreview {
@@ -199,7 +199,7 @@ function eolRules(repo: Repo, paths: string[]): Eol[] {
 /** Refuse tout chemin douteux avant que Git le voie. */
 function checkPath(repo: Repo, project: string, f: FileChange) {
   const p = f.path;
-  if (normalizeRelative(p) !== p || p === "." || /[\0\r\n]/.test(p) || p.split("/").some((s) => SKIP.has(s.toLowerCase()))) throw refuse(`Chemin refusé : ${JSON.stringify(p)}`);
+  if (normalizeRelative(p) !== p || p === "." || /[\0\r\n]/.test(p) || isSkippedPath(p)) throw refuse(`Chemin refusé : ${JSON.stringify(p)}`);
   // Le projet peut être un sous-dossier : « config » n'est un secret que parce qu'il est dans « .aws ».
   if (isSecret(repo.prefix + p)) throw refuse(`${p} ressemble à un secret : Relay ne l'enregistre pas dans Git`);
   let at = project;

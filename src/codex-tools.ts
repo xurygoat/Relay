@@ -4,7 +4,7 @@ import path from "node:path";
 import { createHash } from "node:crypto";
 import { diffText } from "./diff.ts";
 import { isSecret, normalizeRelative, realTarget, relativeInside } from "./paths.ts";
-import { SKIP } from "./workspace.ts";
+import { isSkippedPath } from "./workspace.ts";
 import { talkTools } from "./exchange.ts";
 import type { LaunchContext } from "./adapter.ts";
 import type { ActionRequest } from "./types.ts";
@@ -44,9 +44,11 @@ function inside(root: string, given: unknown): { file: string; rel: string } {
   const wanted = typeof raw === "string" && path.isAbsolute(raw) ? path.relative(base, path.resolve(raw)) || "." : raw;
   const clean = normalizeRelative(wanted);
   if (clean === null) throw new ToolError("Chemin refusé : il doit rester dans le projet.");
+  if (isSkippedPath(clean)) throw new ToolError("Relay ne montre pas ce fichier.");
   let file: string, rel: string | null;
   try { file = realTarget(path.join(base, clean)); rel = relativeInside(base, file); } catch { throw new ToolError("Chemin inutilisable."); }
   if (rel === null) throw new ToolError("Chemin refusé : il sort du projet.");
+  if (isSkippedPath(rel)) throw new ToolError("Relay ne montre pas ce fichier.");
   return { file, rel };
 }
 
@@ -70,7 +72,7 @@ function readText(file: string, rel: string): string {
 function* walk(root: string, file: string, rel: string): Generator<{ file: string; rel: string }> {
   if (!fs.statSync(file, { throwIfNoEntry: false })?.isDirectory()) { yield { file, rel }; return; }
   for (const e of fs.readdirSync(file, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1))) {
-    if (SKIP.has(e.name) || e.isSymbolicLink()) continue;
+    if (isSkippedPath(e.name) || e.isSymbolicLink()) continue;
     const r = rel === "." ? e.name : `${rel}/${e.name}`;
     if (isSecret(r)) continue;
     if (e.isDirectory()) yield* walk(root, path.join(file, e.name), r);
@@ -81,7 +83,7 @@ function* walk(root: string, file: string, rel: string): Generator<{ file: strin
 /** Outils de lecture. Renvoie le résultat et la ligne d'activité à montrer à X. */
 export function read(root: string, name: string, a: any): { text: string; activity: string } {
   const at = inside(root, a?.path);
-  if (isSecret(at.rel) || at.rel.split("/").some((s) => SKIP.has(s))) throw new ToolError("Relay ne montre pas ce fichier.");
+  if (isSecret(at.rel)) throw new ToolError("Relay ne montre pas ce fichier.");
   if (name === "read_file") {
     const lines = readText(at.file, at.rel).replaceAll("\r\n", "\n").split("\n");
     const from = Number.isInteger(a.first_line) && a.first_line > 0 ? a.first_line - 1 : 0;

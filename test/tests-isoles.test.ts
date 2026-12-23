@@ -159,8 +159,12 @@ test("automatique sans témoin joignable : attend X, puis conserve la raison dan
   assert.match(state.checkIsolation!.reason, /n’a pas atteint.*À toi/);
   e.runChecks(USER, id);
   await e.checksSettled(id);
+  assert.deepEqual(mock.kinds(), ["témoin", "témoin"], "« Lancer les tests » ne se passe pas de l’isolation sans le dire");
+  assert.equal(state.evidence.length, 0);
+  e.runChecks(USER, id, e.checksWithoutIsolation(state)[0]!.checkId);
+  await e.checksSettled(id);
   assert.deepEqual(mock.kinds(), ["témoin", "témoin", "standard"]);
-  assert.match(state.evidence.at(-1)!.detail, /sans isolation.*n’a pas atteint/);
+  assert.match(state.evidence.at(-1)!.detail, /sans isolation.*demandée par X/);
   const after = await reopen();
   assert.deepEqual(after.state.tasks[id]!.checkIsolation, state.checkIsolation);
   assert.ok(history(after.events, {}).rows.some((line) => line.type === "check.isolation" && line.detail.includes(address)));

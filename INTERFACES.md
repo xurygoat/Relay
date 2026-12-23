@@ -46,7 +46,7 @@ Fichiers : `src/codex.ts`, `src/codex-agent.ts`, `test/codex.test.ts`. Modèle �
 - Une demande par fichier. `sha256` est l'empreinte du contenu attendu : sans elle, une écriture coupée devient incertaine. Tout message inconnu, ou un `finished` sans accord, arrête l'agent.
 - Rôles `plan` et `review` : lecture seule. Une demande d'action y est une faute. Consignes : `systemPrompt(ctx)`, `userPrompt(ctx)` et `lastJson(texte)` dans `prompts.ts`.
 - `probeProtection()` renvoie `{ ok, detail }`. `ok` est vrai seulement si l'isolation a été réellement essayée, et `detail` dit à X ce qui manque.
-- Un contrat peut contenir des preuves « command » (`checks.ts`) : Relay les lance dans une copie jetable (`checksDir`). `probeCheckIsolation()` essaie d'abord l'isolation (`isolated-launch.ts`) et rend un lanceur seulement si elle est prouvée. En automatique, rien ne part sans cette preuve. En manuel, X clique toujours. Un contrat `isolated` ne lance rien sans preuve. L'événement `check.isolation` garde le résultat et sa raison.
+- Un contrat peut contenir des preuves « command » (`checks.ts`) : Relay les lance dans une copie jetable (`checksDir`). `probeCheckIsolation()` essaie d'abord l'isolation (`isolated-launch.ts`) et rend un lanceur seulement si elle est prouvée. En automatique, rien ne part sans cette preuve. En manuel, X clique toujours, et sans preuve il doit encore accepter de se passer de l'isolation (`checksWithoutIsolation`). Un contrat `isolated` ne lance rien sans preuve. L'événement `check.isolation` garde le résultat et sa raison.
 
 ## Modules et onglets
 

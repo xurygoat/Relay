@@ -22,18 +22,32 @@ const ask = (q: object) => {
 };
 
 createInterface({ input: process.stdin }).on("line", async (line) => {
-  const m = JSON.parse(line);
+  let m;
+  try { m = JSON.parse(line); } catch {
+    out({ id: null, error: { code: -32700, message: "JSON invalide." } });
+    return;
+  }
+  if (!m || typeof m !== "object" || Array.isArray(m)) {
+    out({ id: null, error: { code: -32600, message: "Demande invalide." } });
+    return;
+  }
   if (m.method === "initialize") {
+    if (typeof m.params?.protocolVersion !== "string") {
+      out({ id: m.id, error: { code: -32602, message: "Version du protocole attendue." } });
+      return;
+    }
     out({ id: m.id, result: { protocolVersion: m.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "relay", version: "0" } } });
   } else if (m.method === "tools/list") {
     out({ id: m.id, result: { tools: [{
       name: "approve", description: "Demande l'accord de Relay",
       inputSchema: { type: "object", properties: { tool_name: { type: "string" }, input: { type: "object" }, tool_use_id: { type: "string" } }, required: ["tool_name", "input"] },
     }, ...talk] } });
-  } else if (m.method === "tools/call" && talk.some((t) => t.name === m.params.name)) {
+  } else if (m.method === "tools/call" && talk.some((t) => t.name === m.params?.name)) {
     const { text } = JSON.parse(await ask({ talk: m.params.name, args: m.params.arguments }));
     out({ id: m.id, result: { content: [{ type: "text", text: text ?? "Relay ne répond plus." }] } });
-  } else if (m.method === "tools/call") {
+  } else if (m.method === "tools/call" && m.params?.name === "approve" && m.params.arguments && typeof m.params.arguments === "object" && !Array.isArray(m.params.arguments)) {
     out({ id: m.id, result: { content: [{ type: "text", text: await ask(m.params.arguments) }] } });
+  } else if (m.method === "tools/call") {
+    out({ id: m.id, error: { code: -32602, message: "Outil ou arguments invalides." } });
   } else if (m.id !== undefined) out({ id: m.id, result: {} });
 }).on("close", () => process.exit(0));

@@ -6,6 +6,7 @@ import { isSecret } from "./paths.ts";
 export type Snapshot = Record<string, string>;
 /** Dossiers ni copiés, ni suivis. */
 export const SKIP = new Set([".git", "node_modules", ".next", ".venv", "__pycache__", ".cache"]);
+export const isSkippedPath = (p: string) => p.split(/[\\/]/).some((s) => SKIP.has(s.toLowerCase()));
 const MAX_FILES = 20_000;
 const MAX_BYTES = 500 * 1024 * 1024;
 
@@ -30,7 +31,7 @@ export function prepareWorkspace(project: string, dest: string, baseFile?: strin
   fs.cpSync(project, tmp, {
     recursive: true,
     filter: (src) => src === project ||
-      (!SKIP.has(path.basename(src)) && !isSecret(path.relative(project, src)) && !fs.lstatSync(src).isSymbolicLink()),
+      (!isSkippedPath(path.basename(src)) && !isSecret(path.relative(project, src)) && !fs.lstatSync(src).isSymbolicLink()),
   });
   if (baseFile) fs.writeFileSync(baseFile, JSON.stringify(snapshot(tmp)), { flush: true });
   fs.renameSync(tmp, dest);
@@ -41,7 +42,7 @@ export function checkSize(project: string) {
   let files = 0, bytes = 0;
   const walk = (dir: string) => {
     for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
-      if (SKIP.has(e.name) || e.isSymbolicLink()) continue;
+      if (isSkippedPath(e.name) || e.isSymbolicLink()) continue;
       const full = path.join(dir, e.name);
       if (e.isDirectory()) walk(full);
       else if (e.isFile()) { files++; bytes += fs.statSync(full).size; }
@@ -58,7 +59,7 @@ export function snapshot(root: string): Snapshot {
   const out: Snapshot = {};
   const walk = (dir: string, rel: string) => {
     for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
-      if (SKIP.has(e.name)) continue;
+      if (isSkippedPath(e.name)) continue;
       const r = rel ? `${rel}/${e.name}` : e.name;
       const full = path.join(dir, e.name);
       if (e.isSymbolicLink()) out[r] = "lien:" + fs.readlinkSync(full);

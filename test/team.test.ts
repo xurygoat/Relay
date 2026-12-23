@@ -225,20 +225,20 @@ for (const change of ["retiré", "supprimé", "renommé", "ancien"] as const) {
         await e.close();
         e = await Engine.open(opt);
       }
-      await assert.rejects(e.launch(USER, "T1"), { code: "team_rights", message: /Éloïse.*write/ });
-      await assert.rejects(e.launch(USER, "T1"), { code: "team_rights", message: /Éloïse.*write/ });
+      await assert.rejects(e.launch(USER, "T1"), { code: "team_rights", message: /Éloïse.*modifier les fichiers/ });
+      await assert.rejects(e.launch(USER, "T1"), { code: "team_rights", message: /Éloïse.*modifier les fichiers/ });
       assert.equal(probes, change === "retiré" ? 1 : 0);
       e.setMode(USER, "auto");
       assert.deepEqual(await e.runReady(), []);
       assert.deepEqual(await e.runReady(), []);
       const refusals = e.events.filter((event) => event.type === "launch.refused");
       assert.equal(refusals.length, 1);
-      assert.match(refusals[0]!.data.reason, /Éloïse.*write/);
+      assert.match(refusals[0]!.data.reason, /Éloïse.*modifier les fichiers/);
       e.reportPlans();
       e.reportPlans();
       const reports = e.events.filter((event) => event.type === "atlas.report");
       assert.equal(reports.length, 1);
-      assert.match(reports[0]!.data.text, /Éloïse.*write/);
+      assert.match(reports[0]!.data.text, /Éloïse.*modifier les fichiers/);
       afterProbe = () => {};
       saveTeam(dataDir, team);
       await assert.rejects(e.runReady(), (error) => error === allowed);

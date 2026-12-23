@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -35,6 +36,16 @@ export function ready(e: Engine, over: Partial<Contract> = {}) {
   const id = e.createTask(USER, contract(over));
   e.acceptContract(USER, id, 1);
   return id;
+}
+
+/** Lance le test du projet. L'isolation n'est pas prouvée ici : Relay s'arrête, et X accepte de s'en passer. */
+export async function runUnisolated(e: Engine, id: string) {
+  e.runChecks(USER, id);
+  await e.checksSettled(id);
+  assert.ok(!e.state.tasks[id]!.checking, "rien ne tourne sans l'accord de X");
+  const [check] = e.checksWithoutIsolation(e.state.tasks[id]!);
+  assert.ok(check, e.state.tasks[id]!.checkIsolation?.reason);
+  e.runChecks(USER, id, check.checkId);
 }
 
 export async function until(check: () => unknown, ms = 10_000) {

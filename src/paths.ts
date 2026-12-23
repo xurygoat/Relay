@@ -4,9 +4,9 @@ import path from "node:path";
 const SECRET = /^(\.env(\..*)?|\.npmrc|\.netrc|\.git-credentials|credentials(\.json)?|id_(rsa|dsa|ecdsa|ed25519)|.*\.(pem|key|pfx|p12|kdbx))$/i;
 const SECRET_DIR = /^\.(ssh|aws|gnupg|azure|kube)$/i;
 
-/** Un segment dangereux : flux NTFS (a.txt:x), nom réservé, point ou espace final ignoré par Windows. */
-const badSegment = (s: string) =>
-  /[:\0]/.test(s) || /[. ]$/.test(s) || /^(con|prn|aux|nul|com\d|lpt\d)(\..*)?$/i.test(s);
+/** Un segment dangereux : flux NTFS (a.txt:x), nom réservé, point ou espace final ignoré par Windows, nom court de « .git ». */
+export const invalidPathSegment = (s: string) =>
+  s.length > 255 || /[:\0]/.test(s) || /[. ]$/.test(s) || /^(con|prn|aux|nul|com\d|lpt\d)(\..*)?$/i.test(s) || /^git~\d+$/i.test(s);
 
 export const isSecret = (p: string) => {
   const parts = p.split(/[\\/]/).filter(Boolean);
@@ -18,7 +18,7 @@ export function normalizeRelative(p: unknown): string | null {
   if (typeof p !== "string" || p.trim() === "") return null;
   if (path.posix.isAbsolute(p) || path.win32.isAbsolute(p) || /^[a-z]:/i.test(p)) return null;
   const parts = p.split(/[\\/]/).filter((s) => s !== "" && s !== ".");
-  if (parts.some((s) => s === ".." || badSegment(s))) return null;
+  if (parts.some((s) => s === ".." || invalidPathSegment(s))) return null;
   return parts.join("/") || ".";
 }
 

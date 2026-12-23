@@ -64,10 +64,10 @@ test("un plan sans mention respecte les droits du rôle par défaut et donne la 
   const { app, id, e } = await projet(t);
   e["atlasTools"] = app["tools"]();
   await app.act(id, "teamUpdate", { id: "nova", role: { ...nova, rights: [] } });
-  assert.throws(() => e["receivePlan"](run, plan), /Aurore.*write.*Équipe/);
+  assert.throws(() => e["receivePlan"](run, plan), /Aurore.*modifier les fichiers.*Équipe/);
   assert.equal(e.state.plans.length, 0);
   e["record"]("chat.message", USER, { text: "@Aurore Change a", to: "Aurore" });
-  assert.throws(() => e["receivePlan"](run, plan), /Aurore.*write.*Équipe/);
+  assert.throws(() => e["receivePlan"](run, plan), /Aurore.*modifier les fichiers.*Équipe/);
 });
 
 test("un plan sans mention utilise le nom et l’outil configurés pour le rôle par défaut", async (t) => {

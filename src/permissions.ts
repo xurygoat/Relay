@@ -1,8 +1,8 @@
 import path from "node:path";
 import type { ActionRequest, Contract, Mode, Right, Role } from "./types.ts";
 import type { TextCode } from "./texts.ts";
-import { SKIP } from "./workspace.ts";
-import { inScope, isSecret, realTarget, relativeInside } from "./paths.ts";
+import { isSkippedPath } from "./workspace.ts";
+import { inScope, invalidPathSegment, isSecret, realTarget, relativeInside } from "./paths.ts";
 
 export interface Decision { verdict: "allow" | "ask" | "deny"; code: TextCode }
 
@@ -31,7 +31,7 @@ export function decide(req: ActionRequest, ctx: Context): Decision {
       try {
         // Les flux NTFS et noms réservés ne sont jamais légitimes, dedans ou dehors.
         const parts = req.target.replace(/^[a-z]:/i, "").split(/[\\/]/).filter((s) => s && s !== "." && s !== "..");
-        if (parts.some((s) => /[:\0]/.test(s) || /[. ]$/.test(s))) return { verdict: "deny", code: "bad_path" };
+        if (parts.some(invalidPathSegment)) return { verdict: "deny", code: "bad_path" };
         real = realTarget(path.resolve(ctx.workspace, req.target));
       } catch {
         return { verdict: "deny", code: "bad_path" };
@@ -40,7 +40,7 @@ export function decide(req: ActionRequest, ctx: Context): Decision {
       if (write && !needs("write")) return { verdict: "deny", code: "no_right" };
       const rel = relativeInside(ctx.workspace, real);
       if (rel === null) return { verdict: "ask", code: "outside" };
-      if (write && rel.split("/").some((s) => SKIP.has(s))) return { verdict: "deny", code: "skipped_dir" };
+      if (write && isSkippedPath(rel)) return { verdict: "deny", code: "skipped_dir" };
       if (write && !inScope(rel, contract.scope)) return { verdict: "deny", code: "out_of_scope" };
       if (isSecret(rel) || isSecret(req.target)) return { verdict: "ask", code: "secret" };
       return write ? auto() : { verdict: "allow", code: "read_ok" };

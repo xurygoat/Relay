@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { App } from "../src/app.ts";
 import { ATLAS, USER, type Engine } from "../src/engine.ts";
 import { snapshot } from "../src/git-workspace.ts";
-import { assignDefaultRole, toContracts } from "../src/plan.ts";
+import { assignDefaultRole, toContracts, type PlannedTask } from "../src/plan.ts";
 import { readTeam, saveTeam, updateRole } from "../src/team.ts";
 import type { Contract } from "../src/types.ts";
 
@@ -141,7 +141,60 @@ test("un outil explicite disponible suffit quand Nova n’en a pas", (t) => {
   assert.throws(() => planifie(dir), { code: "team" });
   assert.throws(() => planifie(dir, "inconnu"), { code: "incomplete" });
   regleNova(dir, null, []);
-  assert.throws(() => planifie(dir, "codex"), { code: "team", message: /write/ });
+  assert.throws(() => planifie(dir, "codex"), { code: "team", message: /modifier les fichiers/ });
+});
+
+function regle(dir: string, id: string, change: { name?: string; tool: string; model: string }) {
+  const team = readTeam(dir, outils);
+  saveTeam(dir, updateRole(team, id, { ...team.roles.find((r) => r.id === id)!, ...change }));
+}
+
+function risquee(dir: string, outil?: string): PlannedTask {
+  const { tasks } = toContracts({ taches: [
+    { objectif: "Modifier le texte", perimetre: ["a.txt"], criteres: ["Relire le texte"], risquee: true, ...(outil ? { outil } : {}) },
+  ] }, atlas, 0, outils);
+  return assignDefaultRole(tasks, dir, atlas, outils)[0]!;
+}
+
+test("le vérificateur ajouté par Atlas garde le nom et le modèle réglés par X", (t) => {
+  const dir = dossier(t);
+  regle(dir, "vega", { name: "Iris", tool: "codex", model: "modele-relecture" });
+  assert.deepEqual(risquee(dir).contract.reviewer, { name: "Iris", tool: "codex", model: "modele-relecture", teamRoleId: "vega" });
+  // La relecture reste faite par un autre outil que le travail. Le modèle réglé pour Codex ne vaut pas pour Claude Code.
+  assert.deepEqual(risquee(dir, "codex").contract.reviewer, { name: "Iris", tool: "claude", model: "sonnet", teamRoleId: "vega" });
+});
+
+test("un rôle sans modèle prend celui que Relay affiche pour l’outil", (t) => {
+  const dir = dossier(t);
+  regle(dir, "nova", { tool: "claude", model: "" });
+  assert.equal(risquee(dir).contract.agent.model, "sonnet");
+  assert.equal(risquee(dir).contract.reviewer!.model, undefined, "Codex n’a pas de modèle affiché");
+});
+
+test("modifier le plan garde aussi les modèles réglés par X", async (t) => {
+  const { app, id, moteur } = await projet(t);
+  try {
+    const dir = moteur["opt"].dataDir;
+    regle(dir, "nova", { tool: "claude", model: "opus" });
+    regle(dir, "vega", { tool: "codex", model: "modele-relecture" });
+    moteur["atlasTools"] = outils;
+    const run = { id: "R", taskId: "", role: "plan", agent: atlas } as unknown as Parameters<Engine["receivePlan"]>[0];
+    moteur["receivePlan"](run, { taches: [{ objectif: "Modifier", perimetre: ["b.txt"], criteres: ["Relire"] }] });
+    const plan = moteur.state.plans.at(-1)!, task = plan.taskIds[0]!;
+    const dernier = () => moteur.state.tasks[task]!.contracts.at(-1)!;
+    assert.equal(dernier().reviewer, undefined);
+    moteur.editPlanTask(USER, plan.id, task, { risky: true }, outils);
+    assert.deepEqual(dernier().reviewer, { name: "Vega", tool: "codex", model: "modele-relecture", teamRoleId: "vega" });
+    moteur.editPlanTask(USER, plan.id, task, { tool: "codex" }, outils);
+    assert.deepEqual([dernier().agent.tool, dernier().agent.model, dernier().reviewer!.tool, dernier().reviewer!.model], ["codex", undefined, "claude", "sonnet"]);
+    moteur.editPlanTask(USER, plan.id, task, { tool: "claude" }, outils);
+    assert.deepEqual([dernier().agent, dernier().reviewer], [
+      { name: "Nova", tool: "claude", model: "opus", teamRoleId: "nova" },
+      { name: "Vega", tool: "codex", model: "modele-relecture", teamRoleId: "vega" },
+    ]);
+  } finally {
+    await app.close();
+  }
 });
 
 test("le diagnostic d’un collègue est masqué dans sa réponse au demandeur", async (t) => {

@@ -313,7 +313,11 @@ function taskCard(t) {
   else if (t.checks.length) {
     if (t.state === "failed") go("Faire corriger");
     if (idle) b.push(button(t.state === "failed" ? "Relancer les tests" : "Lancer les tests", "runChecks", id, t.state === "failed" ? "" : "main-action"));
-    if (idle) for (const c of t.checksWithoutIsolation) b.push(button(`Relancer sans isolation : ${c.label}`, "runCheckWithoutIsolation", { ...id, checkId: c.checkId }));
+    if (idle) for (const c of t.checksWithoutIsolation) b.push(el("button", {
+      type: "button", "data-key": `sans-isolation:${t.id}:${c.checkId}`, textContent: `Relancer sans isolation : ${c.label}`,
+      // L'avertissement de la carte peut être hors de l'écran : il est redit ici.
+      on: (e) => { if (confirm(`Lancer « ${c.label} » sans isolation ?\n\nLe code écrit par l'agent aura tous tes droits sur ce PC : il pourra lire, modifier ou envoyer tes fichiers.`)) void act(e.currentTarget, "runCheckWithoutIsolation", { ...id, checkId: c.checkId }); },
+    }));
     b.push(button("Continuer sans ces tests", "skipChecks", id));
     if (t.toReview) go("Faire vérifier", "");
   }
@@ -322,7 +326,8 @@ function taskCard(t) {
   else if (t.state === "blocked") b.push(button("Recommencer à zéro", "restart", id));
   else if (t.state === "to_verify") { if (t.toReview) go("Faire vérifier"); else b.push(button("Vérifier à nouveau", "verify", id)); }
   else if (t.state === "awaiting_approval") b.push(el("button", { type: "button", className: "main-action", "data-key": "see" + t.id, textContent: "Voir et décider", on: () => openDiff(t) }));
-  if (["validated"].includes(t.state) && t.written) b.push(el("button", { type: "button", "data-key": "see" + t.id, textContent: "Voir les changements", on: () => openDiff(t) }));
+  // Avant de lancer un test ou de reprendre, X peut lire ce que l'agent a déjà changé dans sa copie.
+  if (t.worked && !t.active && ["to_verify", "paused", "interrupted", "failed", "blocked", "uncertain"].includes(t.state) || t.state === "validated" && t.written) b.push(el("button", { type: "button", "data-key": "see" + t.id, textContent: "Voir les changements", on: () => openDiff(t) }));
   if (t.canCommit) b.push(el("button", { type: "button", "data-key": "commit" + t.id, textContent: "Enregistrer dans Git", on: () => openCommit(t) }));
   if (t.canUndo) b.push(button("Annuler ces changements", "undo", id));
   if (!t.active && !t.checking && ["ready", "paused", "interrupted", "failed", "blocked", "to_verify"].includes(t.state)) b.push(button("Abandonner", "cancel", id, "refuse"));

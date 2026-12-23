@@ -3,7 +3,7 @@ import { Refused, type AgentRef, type Contract } from "./types.ts";
 import { inScope, isSecret, normalizeRelative } from "./paths.ts";
 import { SKIP } from "./workspace.ts";
 import { MAX_CHECKS, parseCommand } from "./checks.ts";
-import { assign, readTeam } from "./team.ts";
+import { assign, readTeam, tuned, type Team } from "./team.ts";
 
 /** Début du détail noté au journal quand le plan d'Atlas ne peut pas servir. */
 export const BAD_PLAN = "Plan inutilisable. ";
@@ -134,13 +134,17 @@ export function assignDefaultRole(tasks: PlannedTask[], dataDir: string, atlas: 
   const team = readTeam(dataDir, ordered);
   return tasks.map((t) => {
     const chosen = explicitTools.has(t.contract.agent) ? t.contract.agent : undefined;
-    const contract = assign(team, t.contract, "nova", chosen);
-    if (contract.reviewer?.tool === contract.agent.tool) {
-      const other = ordered.find((tool) => tool.tool !== contract.agent.tool);
-      if (other) contract.reviewer = { name: contract.reviewer.name, tool: other.tool, ...(other.model ? { model: other.model } : {}) };
-    }
-    return { ...t, contract };
+    return { ...t, contract: defaultReviewer(team, assign(team, t.contract, "nova", chosen)) };
   });
+}
+
+/** Le vérificateur ajouté par Relay est le rôle de départ de X, sur un autre outil que l'agent s'il y en a un. */
+export function defaultReviewer(team: Team, contract: Contract): Contract {
+  if (!contract.reviewer) return contract;
+  const mine = team.roles.find((r) => r.id === "vega")!.tool;
+  const others = team.tools.filter((t) => t.tool !== contract.agent.tool);
+  const tool = others.find((t) => t.tool === mine) ?? others[0] ?? team.tools.find((t) => t.tool === contract.agent.tool);
+  return tool ? assign(team, contract, "vega", tool) : contract;
 }
 
 /**
@@ -162,7 +166,7 @@ export function separate(tasks: PlannedTask[]): PlannedTask[] {
 export const overlap = (a: string[], b: string[]) => a.some((p) => inScope(p, b)) || b.some((p) => inScope(p, a));
 
 /** Applique la modification de X à une tâche du plan. Renvoie toutes les tâches, dans un ordre encore valable. */
-export function editPlan(tasks: PlannedTask[], taskId: string, change: TaskChange, tools: ToolInfo[]): PlannedTask[] {
+export function editPlan(tasks: PlannedTask[], taskId: string, change: TaskChange, tools: ToolInfo[], team?: Team): PlannedTask[] {
   const next = tasks.map((t) => {
     // X inverse l'ordre de deux tâches : son choix remplace l'ancien.
     if (t.taskId !== taskId) return change.dependencies?.includes(t.taskId)
@@ -178,9 +182,12 @@ export function editPlan(tasks: PlannedTask[], taskId: string, change: TaskChang
       const current = tools.find((x) => x.tool === c.agent.tool) ?? { ...c.agent, label: c.agent.tool };
       const base = agents(change.tool === undefined ? current : findTool(change.tool, tools, who), change.risky ?? c.verification === "risky", tools);
       // Les rôles choisis par X gardent leur nom. Le vérificateur ne change que s'il partage maintenant l'outil de l'agent et qu'un autre existe.
-      const agent = { ...(base.agent.tool === c.agent.tool ? c.agent : base.agent), name: c.agent.name };
+      const moved = { ...base.agent, name: c.agent.name };
+      const agent = base.agent.tool === c.agent.tool ? c.agent : team ? tuned(team, moved) : moved;
       const kept = c.reviewer && (c.reviewer.tool !== agent.tool || base.reviewer?.tool === agent.tool);
-      const reviewer = base.reviewer && (kept ? c.reviewer! : { ...base.reviewer, name: c.reviewer?.name ?? (agent.name === base.reviewer.name ? "Nova" : base.reviewer.name) });
+      const usual = team?.roles.find((r) => r.id === "vega")?.name ?? base.reviewer?.name;
+      const added = base.reviewer && { ...base.reviewer, name: c.reviewer?.name ?? (agent.name === usual ? "Nova" : usual!) };
+      const reviewer = added && (kept ? c.reviewer! : team ? tuned(team, added) : added);
       people = { agent, verification: base.verification, ...(reviewer ? { reviewer } : {}) };
     }
     const { reviewer: _old, ...rest } = c;
