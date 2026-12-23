@@ -190,3 +190,24 @@ test("changer de projet pendant que X écrit : le message ne part jamais ailleur
   assert.equal(b.e.events.filter((x) => x.type === "task.note").length, 0);
   await app.close();
 });
+
+test("une tâche abandonnée après une écriture coupée n'invite plus à approuver", async (t) => {
+  const base = sandbox(), dir = path.join(base, "projet"), app = new App(path.join(base, "relay"), { simulation: simulation() });
+  t.after(() => app.close());
+  const id = app.addProject(dir), e = await app.engine(id);
+  await app.act(id, "ask", { text: "Bonjour" });
+  await e.atlasSettled();
+  await app.act(id, "acceptPlan", { plan: e.state.plans[0]!.id });
+  await until(() => e.openExchange("T1"));
+  await app.act(id, "exchangeAllow", { exchange: e.openExchange("T1")!.id });
+  await until(() => e.pending().length);
+  await app.act(id, "answer", { action: e.pending()[0]!.id, allow: true });
+  await e.settled("T1");
+  const files = e.changes("T1"), coupee = async () => ((await app.view(id)) as any).tasks[0].halfWritten;
+  e["record"]("apply.started", USER, { taskId: "T1", files });
+  assert.equal(await coupee(), true);
+  fs.writeFileSync(path.join(dir, files[0]!.path), "travail de X");
+  await app.act(id, "cancel", { task: "T1" });
+  assert.equal(e.state.tasks.T1!.state, "cancelled");
+  assert.equal(await coupee(), false);
+});

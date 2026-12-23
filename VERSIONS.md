@@ -6,6 +6,25 @@ Chaque version reste dans [sa branche](https://github.com/xurygoat/Relay/branche
 >
 > **Versions 0.1.0 à 0.3.0 :** lance les tests seulement avec `npm test`. La commande `node --test` seule peut aussi lancer un essai avec un vrai modèle, qui utilise ton quota Claude.
 
+## v0.6.5 : Corrections après les essais avec de vrais agents
+
+- Codex développeur ne renonce plus en se croyant en lecture seule : sa consigne dit qu'il peut écrire avec les outils de Relay.
+- Une tâche en attente de décision a un bouton « Abandonner ». Il est utile quand une écriture coupée ne peut plus être terminée.
+- Un refus s'affiche dans la fenêtre ouverte, et non derrière elle.
+- L'agent développeur ne demande plus de lancer un test que Relay lance déjà.
+- Sans script `npm test`, Atlas peut proposer de lancer directement un fichier de test.
+- Pour développer Relay : un test raté ne peut plus bloquer la fin de `npm run hook`.
+- Testé sous Windows, isolation réelle comprise : 642 tests, 641 réussis, aucun échec, 1 ignoré (liens symboliques).
+
+Avec de vrais modèles, sur la 0.6.4 : un parcours complet a réussi une fois, puis un débat, une passation et une question entre Claude et Codex ont marché une fois. Les nouvelles consignes de la 0.6.5 n'ont pas encore été essayées avec de vrais modèles.
+
+Limites connues :
+
+- Un test relancé sans isolation a tous les droits de l'utilisateur sur le PC.
+- Un secret écrit dans un fichier au nom ordinaire est lu par les modèles.
+- Un projet placé dans AppData avec un dossier `node_modules` n'a pas d'isolation prouvée.
+- Une version plus ancienne que la 0.6 ne peut pas relire les données créées par celle-ci : garder une copie du dossier de données avant de changer de version.
+
 ## v0.6.4 : Première version vérifiée avec de vrais agents
 
 - Un parcours complet a réussi avec les vrais Claude Code et Codex, sur un petit projet : plan, correction, tests isolés, relecture, refus, reprise, puis accord. Un seul passage.

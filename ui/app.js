@@ -22,13 +22,19 @@ let view = {}, live = {}, status = {}, current = localStorage.getItem("project")
 let shown = "", openTask = "";
 
 const call = (name, data = {}) => agir(name, { project: current, ...data });
+const toastBox = $("toast");
 let toastTimer;
+/** Une fenêtre ouverte cache et rend inactif tout ce qui est dehors : le message se place dedans, puis en ressort. */
 function toast(text) {
-  $("toast").textContent = text;
-  $("toast").hidden = false;
+  // Deux fenêtres peuvent être ouvertes : celle du dessus est au centre de l'écran.
+  const over = document.elementFromPoint(innerWidth / 2, innerHeight / 2)?.closest("dialog[open]");
+  (over ?? [...document.querySelectorAll("dialog[open]")].at(-1) ?? document.body).append(toastBox);
+  toastBox.textContent = text;
+  toastBox.hidden = false;
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { $("toast").hidden = true; }, 8000);
+  toastTimer = setTimeout(() => { toastBox.hidden = true; }, 8000);
 }
+document.addEventListener("close", (e) => { if (e.target.contains(toastBox)) document.body.append(toastBox); }, true);
 /** Le projet que X a sous les yeux. Pendant un changement de projet, les cartes affichées sont encore celles de l'ancien. */
 const affiche = () => view.project || current;
 /**
@@ -330,7 +336,7 @@ function taskCard(t) {
   if (t.worked && !t.active && ["to_verify", "paused", "interrupted", "failed", "blocked", "uncertain"].includes(t.state) || t.state === "validated" && t.written) b.push(el("button", { type: "button", "data-key": "see" + t.id, textContent: "Voir les changements", on: () => openDiff(t) }));
   if (t.canCommit) b.push(el("button", { type: "button", "data-key": "commit" + t.id, textContent: "Enregistrer dans Git", on: () => openCommit(t) }));
   if (t.canUndo) b.push(button("Annuler ces changements", "undo", id));
-  if (!t.active && !t.checking && ["ready", "paused", "interrupted", "failed", "blocked", "to_verify"].includes(t.state)) b.push(button("Abandonner", "cancel", id, "refuse"));
+  if (!t.active && !t.checking && ["ready", "paused", "interrupted", "failed", "blocked", "to_verify", "awaiting_approval"].includes(t.state)) b.push(button("Abandonner", "cancel", id, "refuse"));
   if (t.tell) b.push(el("button", { type: "button", "data-key": "tell" + t.id, textContent: `Écrire à ${t.tell.name}`, on: () => openTalk(t, true) }));
   if (t.points && !t.checking) b.push(el("button", { type: "button", "data-key": "points" + t.id, textContent: "Points de retour", on: () => openPoints(t) }));
   return el("div", { className: "card", id: `tache-${t.id}`, tabIndex: -1 }, el("h3", { textContent: `${t.id}. ${t.objective}` }),

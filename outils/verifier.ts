@@ -34,7 +34,8 @@ try {
   else {
     const files = fs.readdirSync(path.join(copy, "test")).filter((f) => f.endsWith(".test.ts")).map((f) => `test/${f}`);
     console.log(`Tests : ${files.length} fichiers, quelques minutes…`);
-    const r = run(["--test", "--test-concurrency=4", "--test-timeout=300000", "--test-reporter=tap", ...files]);
+    // Un test raté peut laisser un programme ouvert : sans « force-exit », son fichier ne finirait jamais.
+    const r = run(["--test", "--test-force-exit", "--test-concurrency=4", "--test-timeout=300000", "--test-reporter=tap", ...files]);
     fs.writeFileSync(log, r.stdout + r.stderr);
     const count = (name: string) => Number(new RegExp(`^# ${name} (\\d+)$`, "m").exec(r.stdout)?.[1] ?? 0);
     console.log(`${count("pass")} réussis, ${count("fail") + count("cancelled")} échoués, ${count("skipped")} ignorés.`);

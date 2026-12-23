@@ -35,7 +35,7 @@ export function briefing(b: BriefingInput): string {
   const c = b.contract;
   const parts = [`Objectif : ${c.objective}\nPérimètre : ${c.scope.join(", ")}\nCritères de réussite :\n${bullets(c.criteria)}`];
   const tests = c.proofs.flatMap((p) => p.kind === "command" ? [p.label] : []);
-  if (tests.length) parts.push(`Tests que Relay pourra lancer après ton travail : ${tests.join(", ")}. Tu ne peux pas les lancer toi-même.`);
+  if (tests.length) parts.push(`Tests que Relay pourra lancer après ton travail : ${tests.join(", ")}. Tu ne peux pas les lancer toi-même, et tu n'as pas à demander à X de le faire.`);
   if (b.goal) parts.push(`Cette tâche fait partie d'un plan : ${clip(b.goal, LIMITS.goal)}\nFais seulement ta tâche.`);
 
   if (b.role === "work") {

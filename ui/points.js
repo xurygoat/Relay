@@ -45,7 +45,7 @@ export function changesUi({ el, act, $, pre, projet }) {
     const close = el("button", { type: "button", textContent: "Fermer", on: () => $("d-diff").close() });
     $("diff-actions").replaceChildren(close, ...(t.state === "awaiting_approval" ? [
       el("button", { type: "button", className: "refuse", textContent: "Demander une correction", on: () => { $("d-diff").close(); Object.assign($("d-reject").dataset, { project, task: t.id }); $("comment").value = ""; $("d-reject").showModal(); } }),
-      el("button", { type: "button", textContent: "Recommencer à zéro", on: async (e) => { await act(e.currentTarget, "restart", { project, task: t.id }); $("d-diff").close(); } }),
+      el("button", { type: "button", textContent: "Recommencer à zéro", on: async (e) => { if (await act(e.currentTarget, "restart", { project, task: t.id })) $("d-diff").close(); } }),
       el("button", { type: "button", className: "main-action", textContent: "Approuver et écrire dans mon projet", on: async (e) => { if (await act(e.currentTarget, "approve", { project, task: t.id, vu: r.vu })) $("d-diff").close(); } })] : []));
     $("d-diff").showModal();
   };

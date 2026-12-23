@@ -26,7 +26,7 @@ Règles du plan :
 - « risquee » : true seulement pour la sécurité, les données, une suppression ou les réglages. Un second agent relira alors le travail.${choice ? `
 - « outil », facultatif : ${tools.map((t) => `"${t.tool}" (${t.label})`).join(" ou ")}. Écris-le si X a choisi un outil, ou pour partager entre les outils des tâches qui peuvent avancer en même temps. Sinon ne l'écris pas : Relay prend l'outil réglé par X pour le rôle.` : ""}
 - Les droits sont fixés par Relay. Une tâche ne peut que modifier des fichiers : si une installation est nécessaire, dis-le à X dans ta phrase.
-- « tests » : trois commandes au plus qui existent déjà dans le projet, comme "npm test". Un seul programme par commande. Relay les lancera après le travail, si X l'accepte. Sinon [].
+- « tests » : trois commandes au plus, comme "npm test" si ce script existe. Sans ce script, donne la commande qui lance directement un fichier de test, déjà dans le projet ou créé par la tâche, comme "node --test test/prix.test.js". Un seul programme par commande. Relay les lancera après le travail, si X l'accepte. [] seulement si rien ne peut être testé ainsi.
 - Si X demande de changer un plan, redonne le plan complet.
 
 Actions :

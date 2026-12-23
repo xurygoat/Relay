@@ -680,7 +680,7 @@ export class App {
         worked: Object.values(s.runs).some((r) => r.taskId === t.id && r.role === "work"),
         canCommit: t.state === "validated" && t.applied?.done === true && t.applied.files.length > 0 && !t.commit && inGit(s.projectDir),
         commit: t.commit?.id.slice(0, 8),
-        halfWritten: !!t.applied && !t.applied.done && t.state !== "validated",
+        halfWritten: !!t.applied && !t.applied.done && !["validated", "cancelled"].includes(t.state),
       };
     });
     const pending = e.pending().map((a) => ({

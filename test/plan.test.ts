@@ -7,6 +7,7 @@ import { ClaudeAdapter, findClaude } from "../src/claude.ts";
 import { App } from "../src/app.ts";
 import { SimulatedAdapter } from "../src/simulated.ts";
 import { simulation } from "../src/simulation.ts";
+import { parseCommand } from "../src/checks.ts";
 import { editPlan, separate, toContracts, withoutTask } from "../src/plan.ts";
 import { planSystem, planUser } from "../src/prompts-plan.ts";
 import type { LaunchContext, ToolInfo } from "../src/adapter.ts";
@@ -69,6 +70,8 @@ test("consignes : outils proposés seulement s'il y a un choix, plan modifié et
   const ctx = (over: Partial<LaunchContext>): LaunchContext => ({ taskId: "", role: "plan", agent: atlas, workspace: "", done: [], comments: [], request: "Bonjour", ...over });
   assert.match(planSystem(ctx({ tools: both })), /"claude" \(Claude Code\) ou "codex" \(Codex\)/);
   assert.doesNotMatch(planSystem(ctx({ tools: both.slice(0, 1) })), /« outil »|"outil"/);
+  const exemple = /Sans ce script[^"]*"([^"]+)"/.exec(planSystem(ctx({})))![1]!;
+  assert.equal(parseCommand(exemple).label, exemple, "l'exemple donné à Atlas est accepté par Relay");
   assert.equal(planUser(ctx({})), "Bonjour");
   const text = planUser(ctx({ openPlan: make([t({ perimetre: ["docs"] }), t({ apres: [1] })], 6), planProblem: "Raison" }));
   assert.deepEqual(JSON.parse(text.split("\n").find((l) => l.startsWith("{"))!).taches.map((x: any) => x.apres), [[], [1]]);

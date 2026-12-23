@@ -1,4 +1,4 @@
-// Défauts trouvés en relisant la 0.6.3. Chaque essai échoue sans sa correction.
+// Défauts trouvés en relisant la 0.6.3, puis pendant les essais réels de la 0.6.4. Chaque essai échoue sans sa correction.
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -7,10 +7,13 @@ import { execFileSync, spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { USER } from "../src/engine.ts";
+import { briefing } from "../src/briefing.ts";
+import { parseCommand } from "../src/checks.ts";
+import { TOOL_RULES } from "../src/codex-tools.ts";
 import { commitPreview, commitTask } from "../src/git-commit.ts";
 import { forPrompt } from "../src/memory.ts";
 import { applyFiles } from "../src/project.ts";
-import { notesRead } from "../src/prompts.ts";
+import { notesRead, systemPrompt } from "../src/prompts.ts";
 import { checkSize, fileHash, fingerprint, snapshot, TooBig } from "../src/workspace.ts";
 import { contract, open, ready, sandbox, until } from "./helpers.ts";
 
@@ -49,8 +52,8 @@ test("si X a changé un fichier depuis la coupure, annuler reste possible et nom
   const { e, id, projet, lire } = await coupee();
   fs.writeFileSync(path.join(projet, "src", "b.txt"), "travail de X");
   assert.throws(() => e.approve(USER, id), /b\.txt/);
-  assert.throws(() => e.reject(USER, id, "non"), /seulement annuler/);
-  assert.throws(() => e.restart(USER, id), /seulement annuler/);
+  assert.throws(() => e.reject(USER, id, "non"), /seulement abandonner/);
+  assert.throws(() => e.restart(USER, id), /seulement abandonner/);
   e.cancel(USER, id);
   assert.equal(e.state.tasks[id]!.state, "cancelled");
   assert.match(e.state.tasks[id]!.reason, /src\/a\.txt, src\/b\.txt/);
@@ -151,4 +154,15 @@ test("mémoire : une entrée trop longue ne cache pas les suivantes", () => {
   const texte = forPrompt([entree("1", "court avant"), entree("2", "long ".repeat(300)), entree("3", "court après")], 700);
   assert.match(texte, /court avant[\s\S]*court après[\s\S]*Mémoire tronquée/);
   assert.ok(texte.length <= 700);
+});
+
+test("consignes : Codex écrit malgré l'annonce de lecture seule, et personne ne renvoie à X un test que Relay lance", () => {
+  assert.match(TOOL_RULES, /lecture seule : c'est normal[^.]*edit_file, write_file et delete_file/);
+  const c = contract({ proofs: [parseCommand("node --test test/prix.test.js")] });
+  const texte = briefing({ role: "work", contract: c, comments: [], started: false });
+  assert.match(texte, /node --test test\/prix\.test\.js/);
+  assert.match(texte, /pas à demander à X de le faire/);
+  const systeme = systemPrompt({ taskId: "T1", role: "work", agent: c.agent, contract: c, workspace: "", done: [], comments: [] });
+  assert.match(systeme, /si un test est nécessaire et que Relay ne le lance pas déjà/);
+  assert.match(systeme, /N'y mets pas les tests que Relay lancera/);
 });

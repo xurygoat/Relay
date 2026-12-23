@@ -1643,7 +1643,7 @@ export class Engine {
   private halfApplied(t: Task) {
     if (!t.applied || t.applied.done || !t.applied.files.some((f) => fileHash(path.join(this.opt.projectDir, f.path)) !== f.before)) return;
     throw new Refused("bad_state", checkTargets(this.opt.projectDir, this.changes(t.id))
-      ? "Une écriture dans le projet n'est pas finie, et un fichier a changé depuis. Tu peux seulement annuler la tâche : Relay te dira quels fichiers restent dans ton projet."
+      ? "Une écriture dans le projet n'est pas finie, et un fichier a changé depuis. Tu peux seulement abandonner la tâche : Relay te dira quels fichiers restent dans ton projet."
       : "Une écriture dans le projet n'est pas finie : approuve encore pour la terminer.");
   }
 
