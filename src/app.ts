@@ -6,6 +6,7 @@ import { Refused, type AgentRef, type EventRecord, type Mode } from "./types.ts"
 import type { Adapter, ToolInfo } from "./adapter.ts";
 import { STATES, TEXTS } from "./texts.ts";
 import { checkSize } from "./workspace.ts";
+import { overlap, type TaskChange } from "./plan.ts";
 
 interface Project { id: string; dir: string; name: string }
 interface Config { projects: Project[]; tool: string; model: string }
@@ -32,6 +33,9 @@ export class App {
     if (fs.existsSync(this.file())) this.config = { ...this.config, ...JSON.parse(fs.readFileSync(this.file(), "utf8")) };
     if (!Object.hasOwn(adapters, this.config.tool)) this.config.tool = "simulation";
   }
+
+  /** Outils installés mais pas connectés. Rempli par main.ts. */
+  disconnected = new Set<string>();
 
   settings() { return { tool: this.config.tool, model: this.config.model, tools: Object.keys(this.adapters), models: MODELS }; }
 
@@ -99,7 +103,7 @@ export class App {
   /** Les vrais outils installés. La simulation reste seule quand X la choisit. */
   private tools(): ToolInfo[] {
     if (this.config.tool === "simulation") return [{ tool: "simulation", label: LABELS.simulation! }];
-    return Object.keys(this.adapters).filter((t) => t !== "simulation")
+    return Object.keys(this.adapters).filter((t) => t !== "simulation" && (t === this.config.tool || !this.disconnected.has(t)))
       .map((t) => ({ tool: t, label: LABELS[t] ?? t, ...(t === "claude" ? { model: this.config.model } : {}) }));
   }
 
@@ -110,7 +114,7 @@ export class App {
   private async tick(id: string) {
     if (this.ticking.has(id)) return;
     this.ticking.add(id);
-    try { await (await this.engines.get(id))?.runReady(); } catch (e: any) { this.notify({ t: "error", project: id, text: e.message }); }
+    try { const e = await this.engines.get(id); await e?.runReady(); e?.reportPlans(); } catch (e: any) { this.notify({ t: "error", project: id, text: e.message }); }
     finally { this.ticking.delete(id); }
   }
 
@@ -126,10 +130,12 @@ export class App {
         const plan = e.state.plans.find((p) => p.id === a.plan);
         e.acceptPlan(USER, String(a.plan));
         // « Accepter et lancer » : X lance la première tâche possible. Les suivantes attendent selon le mode.
-        const first = plan!.taskIds.find((t) => e.state.tasks[t]!.state === "ready");
+        const first = plan!.taskIds.find((t) => e.state.tasks[t]!.state === "ready" && e.state.tasks[t]!.contracts.at(-1)!.dependencies.every((d) => e.state.tasks[d]?.state === "validated"));
         if (first && e.state.mode === "manual") await e.launch(USER, first);
         return;
       }
+      case "editPlanTask": e.editPlanTask(USER, String(a.plan), task, change(a.change), this.tools()); return;
+      case "removePlanTask": e.removePlanTask(USER, String(a.plan), task); return;
       case "refusePlan": e.refusePlan(USER, String(a.plan)); return;
       case "launch": await e.launch(USER, task, e.state.tasks[task]?.state === "to_verify" ? "review" : "work"); return;
       case "stop": await e.stop(USER, task); return;
@@ -166,7 +172,7 @@ export class App {
 
   async view(id?: string) {
     const projects = this.config.projects.map((p) => ({ ...p }));
-    const base = { projects, settings: this.settings() };
+    const base = { projects, settings: this.settings(), team: this.tools() };
     if (!id || !projects.some((p) => p.id === id)) return base;
     const e = await this.engine(id);
     const s = e.state;
@@ -177,7 +183,8 @@ export class App {
       const run = Object.values(s.runs).filter((r) => r.taskId === t.id).at(-1);
       return {
         id: t.id, state: t.state, label: STATES[t.state], reason: t.reason, objective: c.objective, scope: c.scope,
-        criteria: c.criteria, risky: c.verification === "risky", dependencies: c.dependencies,
+        criteria: c.criteria, risky: c.verification === "risky", toReview: t.state === "to_verify" && e.needsReview(t), dependencies: c.dependencies,
+        sameFiles: c.dependencies.filter((d) => s.tasks[d] && overlap(s.tasks[d]!.contracts.at(-1)!.scope, c.scope)),
         waitsFor: c.dependencies.filter((d) => s.tasks[d]?.state !== "validated"),
         agent: c.agent, reviewer: c.reviewer, accepted: planned.has(t.id) || t.acceptedVersion > 0,
         active: t.activeRun ? { role: s.runs[t.activeRun]!.role, name: s.runs[t.activeRun]!.agent.name, since: s.runs[t.activeRun]!.startedAt } : null,
@@ -218,8 +225,9 @@ export class App {
       case "agent.activity": return line("note", d.text);
       case "plan.proposed": {
         const p = e.state.plans.find((x) => x.id === d.planId);
-        return line("plan", d.summary, { plan: d.planId, decided: p?.decided, tasks: d.tasks.map((t: any) => t.taskId) });
+        return line("plan", d.summary, { plan: d.planId, decided: p?.decided, tasks: p?.taskIds ?? [] });
       }
+      case "atlas.report": return line("agent", d.text);
       case "run.starting": return d.role === "plan" ? [] : line("note", d.role === "review" ? `${d.agent.name} vérifie ${d.taskId}` : `${d.agent.name} commence ${d.taskId}`);
       case "action.requested": {
         const target = this.short(e, d.taskId, d.request.target);
@@ -251,3 +259,12 @@ export class App {
 }
 
 const VERBS: Record<string, string> = { read_file: "lire", write_file: "modifier", delete_file: "supprimer", run_check: "lancer", publish: "envoyer vers" };
+
+/** Garde seulement ce que X peut changer. Les valeurs sont contrôlées dans plan.ts. */
+function change(c: any): TaskChange {
+  const out: Record<string, unknown> = {};
+  for (const k of ["objective", "scope", "criteria", "dependencies", "tool", "risky"]) if (c?.[k] !== undefined) out[k] = c[k];
+  if (out.dependencies !== undefined && !Array.isArray(out.dependencies)) throw new Refused("incomplete", TEXTS.incomplete);
+  if (out.risky !== undefined && typeof out.risky !== "boolean") throw new Refused("incomplete", TEXTS.incomplete);
+  return out as TaskChange;
+}

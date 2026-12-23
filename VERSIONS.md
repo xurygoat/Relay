@@ -2,6 +2,13 @@
 
 Chaque version reste dans [sa branche](https://github.com/xurygoat/Relay/branches/all?query=versions).
 
+## v0.2.0 : Atlas gère Claude Code et Codex
+
+- Atlas propose un plan modifiable, avec un outil pour chaque tâche.
+- Il lance la suite, fait vérifier le travail, demande une correction et fait le point quand il a besoin d'une décision.
+- Codex s'ajoute à Claude Code.
+- Testé sous Windows : 69 tests réussis, avec de faux modèles.
+
 ## v0.1.0 : Première version utilisable
 
 Première version de Relay qu'on peut ouvrir et utiliser.

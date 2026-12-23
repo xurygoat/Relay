@@ -41,3 +41,4 @@ dialog h2{font-size:18px;margin-bottom:8px}#d-diff{width:min(1000px,94vw);max-he
 .empty{color:var(--soft);max-width:46ch;margin:12vh auto 0}.empty h1{font-size:22px;color:var(--text);margin:0 0 8px}
 @media(max-width:1000px){.columns{grid-template-columns:160px minmax(0,1fr) 270px}}
 @media(max-width:760px){.columns{grid-template-columns:1fr;grid-template-rows:auto minmax(50vh,1fr) auto;overflow:auto}nav,aside{border:0;border-bottom:1px solid var(--line)}}
+.plan-task{border-top:1px solid var(--line);margin-top:10px;padding-top:6px}#d-plan label{display:block;margin:10px 0 4px}#d-plan .check{margin:6px 0}#d-plan fieldset{border:1px solid var(--line);border-radius:6px;margin:10px 0}

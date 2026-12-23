@@ -1,4 +1,5 @@
 import type { AgentRef, Contract, Role } from "./types.ts";
+import type { PlannedTask } from "./plan.ts";
 
 /** Un outil prêt à travailler. */
 export interface ToolInfo { tool: string; label: string; model?: string }
@@ -13,12 +14,22 @@ export interface LaunchContext {
   /** Actions déjà faites pendant les lancements précédents. */
   done: { kind: string; target: string }[];
   comments: string[];
+  /** Consigne courte prête à envoyer, pour les rôles « work » et « review ». */
+  briefing?: string;
   /** Session à continuer, si l'outil en avait donné une. */
   session?: string;
   /** Résultats des tâches dont celle-ci dépend. */
   handoffs?: { taskId: string; objective: string; summary: string; files: string[] }[];
   /** Outils qu'Atlas peut choisir, pour le rôle « plan ». */
   tools?: ToolInfo[];
+  /** Plan affiché et pas encore décidé, avec les modifications de X, pour le rôle « plan ». */
+  openPlan?: PlannedTask[];
+  /** Derniers messages, quand Atlas ne peut pas continuer sa conversation. */
+  history?: string[];
+  /** État des tâches acceptées, pour qu'Atlas réponde à « où ça en est ? ». */
+  situation?: string;
+  /** Raison pour laquelle le plan précédent d'Atlas a été refusé par Relay. */
+  planProblem?: string;
   /** Demande de X, pour le rôle « plan ». */
   request?: string;
   /** Changements à relire, pour le rôle « review ». */

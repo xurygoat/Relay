@@ -1,5 +1,6 @@
 // Consignes données aux agents. Les mêmes pour tous les outils.
 import type { LaunchContext } from "./adapter.ts";
+import { briefing } from "./briefing.ts";
 import { planSystem, planUser } from "./prompts-plan.ts";
 
 export const COMMON = "Tu travailles dans Relay, une application locale. Réponds en français simple et court. Tu n'as pas de terminal : tu ne peux lancer ni commande, ni test, et tu dois le dire si un test est nécessaire. Reste dans le dossier courant, qui est une copie du projet.";
@@ -15,14 +16,10 @@ export const systemPrompt = (ctx: LaunchContext): string => (ctx.role === "plan"
 
 export function userPrompt(m: LaunchContext): string {
   if (m.role === "plan") return planUser(m);
-  const c = m.contract!;
-  const task = `Objectif : ${c.objective}\nPérimètre : ${c.scope.join(", ")}\nCritères de réussite :\n${c.criteria.map((x) => "- " + x).join("\n")}`;
-  if (m.role === "review") return `${task}\n\nChangements à vérifier :\n${(m.diff ?? "").slice(0, 100_000)}`;
-  const parts = [task];
-  if (m.handoffs?.length) parts.push(`Travail déjà validé dont celui-ci dépend :\n${m.handoffs.map((h) => `- ${h.taskId}, ${h.objective}. Fichiers : ${h.files.join(", ") || "aucun"}. ${h.summary}`).join("\n")}`);
-  if (m.session || m.done.length) parts.push("Cette tâche a déjà été commencée. Regarde l'état réel des fichiers avant de continuer.");
-  if (m.comments.length) parts.push(`Remarques de X, de la plus ancienne à la plus récente :\n${m.comments.map((x) => "- " + x).join("\n")}`);
-  return parts.join("\n\n");
+  return m.briefing ?? briefing({
+    role: m.role, contract: m.contract!, comments: m.comments, started: !!m.session || m.done.length > 0,
+    ...(m.handoffs ? { handoffs: m.handoffs } : {}), ...(m.diff !== undefined ? { diff: m.diff } : {}),
+  });
 }
 
 /** Dernier bloc JSON du texte. */

@@ -84,12 +84,11 @@ test("hors du dossier : lecture et écriture n'aboutissent pas", { skip }, async
   await end();
 });
 
-test("après un refus de X, la même conversation reprend avec son commentaire", { skip }, async () => {
+test("après un refus de X, une nouvelle conversation repart avec son commentaire", { skip }, async () => {
   const { e, end } = await start((m) => {
     const t = texts(m), n = results(m).length;
     if (n === 0) return [{ type: "tool_use", name: "Read", input: { file_path: file(e, "T1") } }];
-    if (n === 1) return [{ type: "tool_use", name: "Write", input: { file_path: file(e, "T1"), content: "après" } }];
-    if (t.includes("plus court") && n === 2) return [{ type: "tool_use", name: "Write", input: { file_path: file(e, "T1"), content: "après, court" } }];
+    if (n === 1) return [{ type: "tool_use", name: "Write", input: { file_path: file(e, "T1"), content: t.includes("plus court") ? "après, court" : "après" } }];
     return [text("Fini.")];
   });
   e.setMode(USER, "auto");
@@ -102,7 +101,7 @@ test("après un refus de X, la même conversation reprend avec son commentaire",
   await e.launch(USER, id);
   await e.settled(id);
   assert.equal(fs.readFileSync(file(e, id), "utf8"), "après, court");
-  assert.equal(e.state.tasks[id]!.sessions.work, session);
+  assert.notEqual(e.state.tasks[id]!.sessions.work, session);
   await end();
 });
 

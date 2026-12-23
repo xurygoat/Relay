@@ -19,16 +19,18 @@ Seul le fil « Développer le squelette de Relay » écrit dans ce dossier. Les 
 
 ## Plan d'Atlas
 Fichiers : `src/plan.ts`, `src/prompts-plan.ts`, `test/plan.test.ts`.
-- `planSystem(ctx)` et `planUser(ctx)` : `ctx.request`, `ctx.tools` (outils installés), `ctx.session` (suite de la conversation).
+- `planSystem(ctx)` et `planUser(ctx)` : `ctx.request`, `ctx.tools` (outils installés), `ctx.session` (suite de la conversation), `ctx.openPlan`, `ctx.planProblem`, `ctx.situation`, `ctx.history` (derniers messages quand la conversation ne peut pas continuer, par exemple après un changement d'outil).
 - `toContracts(plan, atlas, offset, tools)` renvoie `{ summary, tasks: [{ taskId: "T" + (offset + n), contract }] }` ou lance `Refused("incomplete", raison en français)`. Atlas choisit l'outil par tâche parmi `tools` ; les droits sont fixés par ce code, jamais par Atlas.
 - Ne pas changer la signature. `plan` est la donnée non fiable d'un modèle.
 
 ## Suivi des tâches
-Fichiers : `src/followup.ts`, `src/prompts-followup.ts`, `test/followup.test.ts`.
-- Exporter `class Followup { constructor(engine: Engine, atlas: () => AgentRef); onEvent(e: EventRecord): void; idle(): Promise<void> }`. `app.ts` en crée un par projet et lui passe chaque événement. Ne pas relancer un travail en double après une réouverture.
-- `ctx.handoffs` donne déjà à une tâche le résumé et les fichiers des tâches dont elle dépend.
-- Le bilan d'Atlas est un lancement de plus : il compte dans le plafond, et reste court. Il ne doit pas gêner une demande de X.
-- Si le moteur doit changer (par exemple une correction demandée par Atlas, limitée à une par décision de X et au mode automatique), donner un petit diff de `engine.ts`, `state.ts` et `texts.ts` à part, avec ses tests.
+Fichiers : `src/follow.ts` (lecture seule : quoi lancer, quoi dire), `src/briefing.ts` (consigne remise à l'agent), `test/follow.test.ts`.
+- Le code décide de la suite, pas un modèle : le suivi ne consomme aucun quota.
+- `runReady()` lance d'abord les vérifications, puis les corrections, puis le reste. Un seul nouvel essai chacun.
+- Une tâche commencée retient les autres sur les mêmes fichiers (refus `overlap`) jusqu'à ce que X l'approuve ou l'annule.
+- Un vérificateur nommé est obligatoire et différent de l'agent.
+- Une correction part dans une nouvelle conversation, avec `ctx.briefing`. `ctx.session` n'est donnée qu'après une pause ou une coupure.
+- `reportPlans()` écrit `atlas.report` quand un plan n'avance plus sans X. `ctx.situation` donne cet état à Atlas quand X lui écrit.
 
 ## Codex
 Fichiers : `src/codex.ts`, `src/codex-agent.ts`, `test/codex.test.ts`. Modèle à suivre : `claude.ts` et `claude-agent.ts`.

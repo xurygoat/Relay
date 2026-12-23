@@ -6,7 +6,7 @@ import { Refused } from "./types.ts";
 import type { App } from "./app.ts";
 
 const FILES: Record<string, [string, string]> = {
-  "/": ["index.html", "text/html"], "/app.js": ["app.js", "text/javascript"], "/pont.js": ["pont.js", "text/javascript"], "/style.css": ["style.css", "text/css"],
+  "/": ["index.html", "text/html"], "/app.js": ["app.js", "text/javascript"], "/pont.js": ["pont.js", "text/javascript"], "/plan.js": ["plan.js", "text/javascript"], "/style.css": ["style.css", "text/css"],
 };
 const MAX_BODY = 1_000_000;
 

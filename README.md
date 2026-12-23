@@ -7,7 +7,7 @@ Relay fait travailler des agents IA sur un projet, sur ton PC. Atlas lit la dema
 Double-clique sur `relay.cmd`. Il faut Node 22.18 ou plus récent. La fenêtre noire doit rester ouverte : la fermer arrête Relay.
 
 1. **Ajouter un projet** : choisis son dossier.
-2. Choisis l'outil en bas à gauche. **Simulation** montre le parcours sans quota. **Claude Code** utilise ta connexion et ton quota Claude.
+2. Choisis en bas à gauche l'outil d'Atlas. **Simulation** montre le parcours sans quota. Avec **Claude Code** ou **Codex**, Atlas répartit les tâches entre les outils connectés, ce qui utilise leurs quotas. Pour un seul outil, dis-le dans ta demande.
 3. Écris ta demande, puis lis le plan et accepte-le.
 4. Accepte ou refuse chaque modification dans la copie. Le menu en haut permet de les rendre automatiques.
 5. Ouvre **Voir et décider**, puis approuve ou demande une correction.
@@ -17,6 +17,7 @@ Relay garde ses données dans `%LOCALAPPDATA%\Relay`.
 ## Sécurité
 
 - Claude Code est lancé en mode restreint, sans terminal ni accès au Web. Il ne peut donc lancer ni commande, ni test.
+- Codex n'a ni terminal ni accès direct aux fichiers. Il passe par les outils de Relay, et ses réglages ne sont pas modifiés.
 - Les fichiers qui ressemblent à des secrets (`.env`, clés) ne sont pas copiés. Un nom inhabituel peut passer.
 - Relay lance le programme officiel, déjà connecté par toi. Il ne lit pas tes identifiants et ne transmet aucune clé API.
 - La page est visible seulement depuis ce PC, avec une clé qui change à chaque démarrage.
@@ -30,7 +31,7 @@ Relay garde ses données dans `%LOCALAPPDATA%\Relay`.
 
 ## Développement
 
-`node --test test/*.test.ts` lance les tests. Ceux de Claude Code utilisent le vrai programme avec un faux modèle, sans quota. `npm install`, puis `npm run types`, contrôle les types.
+`node --test test/*.test.ts` lance les tests. Ceux de Claude Code et de Codex utilisent les vrais programmes avec un faux modèle, sans quota. `npm install`, puis `npm run types`, contrôle les types.
 
 | Fichier | Rôle |
 |---|---|
@@ -38,6 +39,8 @@ Relay garde ses données dans `%LOCALAPPDATA%\Relay`.
 | `src/permissions.ts`, `src/states.ts` | Règles d'accord et états |
 | `src/project.ts` | Seul endroit qui écrit dans le projet |
 | `src/claude-agent.ts` | Traducteur entre le moteur et Claude Code |
+| `src/codex-agent.ts`, `src/codex-tools.ts` | Traducteur entre le moteur et Codex, et outils que Relay lui donne |
+| `src/plan.ts`, `src/follow.ts`, `src/briefing.ts` | Plan d'Atlas, suite des tâches, consigne remise à un agent |
 | `src/app.ts`, `src/server.ts`, `ui/` | Page locale |
 
 ## Licence et statut

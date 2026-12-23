@@ -16,6 +16,7 @@ export interface Step {
 export interface Scenario {
   steps: Step[];
   say?: string;
+  session?: string;
   tokens?: Tokens;
   plan?: unknown;
   end?: "done" | "failed" | "exit";

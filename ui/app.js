@@ -1,4 +1,5 @@
 import { agir, ecouter, etatDesOutils, voir } from "./pont.js";
+import { planUi } from "./plan.js";
 const $ = (id) => document.getElementById(id);
 /** Tout le texte passe par textContent : ce qu'écrit un agent n'est jamais lu comme du HTML. */
 function el(tag, props = {}, ...kids) {
@@ -22,9 +23,9 @@ function toast(text) {
   toastTimer = setTimeout(() => { $("toast").hidden = true; }, 8000);
 }
 /** Lance une action, bloque le bouton pendant ce temps, montre l'erreur. */
-async function act(button, name, data) {
+async function act(button, name, data, onError = toast) {
   if (button) button.disabled = true;
-  try { return await call(name, data); } catch (e) { toast(e.message); } finally { if (button?.isConnected) button.disabled = false; await refresh(); }
+  try { return await call(name, data); } catch (e) { onError(e.message); } finally { if (button?.isConnected) button.disabled = false; await refresh(); }
 }
 const button = (text, name, data, cls = "") => el("button", { type: "button", textContent: text, className: cls, "data-key": `${name}:${JSON.stringify(data)}`, on: (e) => act(e.currentTarget, name, data) });
 
@@ -92,7 +93,7 @@ function draw() {
     $("send").disabled = !!v.atlas || v.paused;
   }
   tools();
-  const plans = v.plans ?? [], feedData = [current, v.feed, plans.map((p) => p.id), v.mode];
+  const plans = v.plans ?? [], feedData = [current, v.feed, plans.map((p) => p.taskIds.map((id) => v.tasks.find((t) => t.id === id))), v.mode];
   const feed = $("feed"), low = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 80;
   const running = new Set((v.runs ?? []).map((r) => r.id));
   for (const k of Object.keys(live)) if (!running.has(k)) delete live[k];
@@ -116,17 +117,21 @@ function welcome() {
     el("button", { type: "button", className: "main-action", textContent: "Ajouter un projet", on: openAdd }));
 }
 
-const NAMES = { claude: "Claude Code", simulation: "Simulation" };
+const NAMES = { claude: "Claude Code", codex: "Codex", simulation: "Simulation" };
+const { planCard } = planUi({ el, button, act, $, names: NAMES });
 function tools() {
   const s = view.settings;
   if (!s) return;
   put("tool", s.tools, () => s.tools.map((t) => el("option", { value: t, textContent: NAMES[t] ?? t })));
   put("model", s.models, () => s.models.map((m) => el("option", { value: m, textContent: m[0].toUpperCase() + m.slice(1) })));
   $("tool").value = s.tool; $("model").value = s.model; $("model").hidden = s.tool !== "claude";
-  $("tool-note").textContent = s.tool === "simulation"
-    ? "Aucun quota utilisé. Aucun vrai travail." + (status.claude === "absent" ? " Claude Code n'a pas été trouvé sur ce PC." : "")
-    : status.claude === false ? "Claude Code n'est pas connecté. Ouvre un terminal, tape claude et connecte-toi, puis rouvre Relay."
-    : "Utilise ton quota Claude. L'agent peut lire et modifier la copie, mais pas lancer de commande.";
+  const ready = (t) => s.tools.includes(t) && status[t] !== false;
+  const lost = { claude: "Claude Code n'est pas connecté. Ouvre un terminal, tape claude et connecte-toi, puis rouvre Relay.", codex: "Codex n'est pas connecté. Ouvre un terminal, tape codex login, puis rouvre Relay." };
+  const missing = ["claude", "codex"].filter((t) => status[t] === "absent").map((t) => ` ${NAMES[t]} n'a pas été trouvé sur ce PC.`).join("");
+  $("tool-note").textContent = s.tool === "simulation" ? "Aucun quota utilisé. Aucun vrai travail." + missing
+    : !ready(s.tool) ? lost[s.tool]
+    : ready("claude") && ready("codex") ? "Atlas répartit les tâches entre Claude Code et Codex. Cela utilise tes deux quotas. Dis-lui si tu préfères un seul outil."
+    : `Utilise ton quota ${s.tool === "codex" ? "Codex" : "Claude"}.` + (s.tools.includes("claude") && s.tools.includes("codex") ? ` ${lost[s.tool === "codex" ? "claude" : "codex"]}` : missing);
 }
 
 const time = (t) => new Date(t).toLocaleTimeString("fr", { hour: "2-digit", minute: "2-digit" });
@@ -139,16 +144,6 @@ function feedNodes(v, plans) {
     else out.push(el("p", { className: f.kind, textContent: f.text }));
   }
   return out;
-}
-function planCard(f, v, open) {
-  const tasks = f.tasks.map((id) => v.tasks.find((t) => t.id === id));
-  return el("div", { className: "card" }, el("h3", { textContent: "Plan proposé" }), el("p", { textContent: f.text }),
-    ...tasks.map((t) => el("div", {}, el("p", {}, el("b", { textContent: `${t.id}. ${t.objective}` })),
-      el("p", { className: "muted" }, "Peut modifier : ", el("code", { textContent: t.scope.map((s) => (s === "." ? "tout le projet" : s)).join(", ") })),
-      el("ul", {}, ...t.criteria.map((c) => el("li", { textContent: c }))),
-      el("p", { className: "muted", textContent: [`${t.agent.name} travaille avec ${NAMES[t.agent.tool]}${t.agent.model ? ` (${t.agent.model})` : ""}.`, t.reviewer && `${t.reviewer.name} vérifie.`, t.dependencies.length && `Commence après ${t.dependencies.join(", ")}.`].filter(Boolean).join(" ") }))),
-    open ? el("div", { className: "row" }, button("Accepter et lancer", "acceptPlan", { plan: f.plan }, "main-action"), button("Refuser", "refusePlan", { plan: f.plan }, "refuse"), el("span", { className: "muted", textContent: "Pour le changer, écris à Atlas." }))
-      : el("p", { className: "muted", textContent: f.decided === "accepted" ? "Accepté" : "Refusé ou remplacé" }));
 }
 function drawLive() {
   document.querySelectorAll(".live").forEach((n) => n.remove());
@@ -189,7 +184,7 @@ function taskCard(t) {
   else if (t.state === "ready" && !t.waitsFor.length) go("Lancer");
   else if (["paused", "interrupted", "failed"].includes(t.state)) { go("Reprendre"); b.push(button("Recommencer à zéro", "restart", id)); }
   else if (t.state === "blocked") b.push(button("Recommencer à zéro", "restart", id));
-  else if (t.state === "to_verify") { if (t.risky && !t.review) go("Faire vérifier"); else b.push(button("Vérifier à nouveau", "verify", id)); }
+  else if (t.state === "to_verify") { if (t.toReview) go("Faire vérifier"); else b.push(button("Vérifier à nouveau", "verify", id)); }
   else if (t.state === "awaiting_approval") b.push(el("button", { type: "button", className: "main-action", "data-key": "see" + t.id, textContent: "Voir et décider", on: () => openDiff(t) }));
   if (["validated"].includes(t.state) && t.written) b.push(el("button", { type: "button", "data-key": "see" + t.id, textContent: "Voir les changements", on: () => openDiff(t) }));
   if (t.canUndo) b.push(button("Annuler ces changements", "undo", id));

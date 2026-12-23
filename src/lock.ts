@@ -8,11 +8,20 @@ import { createHash } from "node:crypto";
  */
 export async function lock(dir: string, onKnock?: () => void): Promise<() => Promise<void>> {
   const name = address(dir);
-  const server = net.createServer((s) => { s.on("error", () => {}); s.destroy(); onKnock?.(); });
-  await new Promise<void>((ok, ko) => {
-    server.once("error", (e: any) => ko(e.code === "EADDRINUSE" ? Object.assign(new Error("Relay est déjà ouvert sur ce dossier"), { code: "RELAY_OPEN" }) : e));
-    server.listen(name, ok);
+  const listen = () => new Promise<net.Server>((ok, ko) => {
+    const server = net.createServer((s) => { s.on("error", () => {}); s.destroy(); onKnock?.(); });
+    server.once("error", ko);
+    server.listen(name, () => ok(server));
   });
+  // Un Relay qui vient d'être tué peut garder le verrou un court instant.
+  let server: net.Server | undefined;
+  for (let left = 3; !server; left--) {
+    try { server = await listen(); } catch (e: any) {
+      if (e.code !== "EADDRINUSE") throw e;
+      if (left === 0) throw Object.assign(new Error("Relay est déjà ouvert sur ce dossier"), { code: "RELAY_OPEN" });
+      await new Promise((r) => setTimeout(r, 200));
+    }
+  }
   server.unref();
   return () => new Promise((ok) => server.close(() => ok()));
 }

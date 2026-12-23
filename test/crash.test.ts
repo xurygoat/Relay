@@ -112,7 +112,9 @@ test("tué à des moments au hasard : le journal reste lisible et rien n'est dou
     const t = e.state.tasks.T1;
     if (t?.state === "uncertain") {
       const sent = fs.existsSync(log) ? "done" : "not_done";
-      e.resolveUncertain(USER, "T1", Object.fromEntries(e.uncertainActions("T1").map((a) => [a.id, a.request.kind === "publish" ? sent : "not_done"])));
+      const answers = Object.fromEntries(e.uncertainActions("T1").map((a) => [a.id, a.request.kind === "publish" ? sent : "not_done"] as const));
+      // Machine chargée : l'agent peut mettre plus de 2 secondes à se fermer. Relay refuse alors, à raison.
+      await until(() => { try { e.resolveUncertain(USER, "T1", answers); return true; } catch (x: any) { if (x.code !== "program_alive") throw x; return false; } });
     }
     if (t && ["ready", "interrupted"].includes(t.state)) {
       e.setMode(USER, "auto");

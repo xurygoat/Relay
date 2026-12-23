@@ -102,7 +102,7 @@ test("plafond atteint : le travail en cours continue, rien de nouveau ne part", 
   const base = sandbox();
   const e = await open(base, { steps: [{ ...good.steps[0]!, waitAfterMs: 300 }] });
   e.setMode(USER, "auto");
-  const a = ready(e), b = ready(e);
+  const a = ready(e), b = ready(e, { scope: ["autre"] });
   e.setCap(USER, { launches: 1, workMs: 60_000 });
   await e.launch(ATLAS, a);
   await e.runReady(); await e.runReady();

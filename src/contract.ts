@@ -17,7 +17,7 @@ export function missingFields(c: Contract): string[] {
   if (!["standard", "isolated"].includes(c.protection)) bad.push("protection");
   if (!Array.isArray(c.dependencies)) bad.push("dépendances");
   if (c.reviewer !== undefined && !agentOk(c.reviewer)) bad.push("vérificateur");
-  if (c.verification === "risky" && (!c.reviewer || c.reviewer.name === c.agent?.name)) bad.push("second agent, différent du premier");
+  if (c.verification === "risky" ? !c.reviewer || c.reviewer.name === c.agent?.name : !!c.reviewer && c.reviewer.name === c.agent?.name) bad.push("second agent, différent du premier");
   return bad;
 }
 

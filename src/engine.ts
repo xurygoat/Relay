@@ -18,7 +18,9 @@ import { decide } from "./permissions.ts";
 import { inScope } from "./paths.ts";
 import { changedFiles, fileHash, fingerprint, prepareWorkspace, snapshot, type Snapshot } from "./workspace.ts";
 import { applyFiles, checkTargets, filesDiff, undoFiles, type FileDiff } from "./project.ts";
-import { toContracts } from "./plan.ts";
+import { editPlan, toContracts, withoutTask, type PlannedTask, type TaskChange } from "./plan.ts";
+import { briefing, problems } from "./briefing.ts";
+import { heldBy, nextLaunches, report, situation, type Launch } from "./follow.ts";
 import { cleanEnv, isAlive, killTree } from "./process.ts";
 import type { Adapter, LaunchContext, ToolInfo } from "./adapter.ts";
 
@@ -27,6 +29,7 @@ export const ATLAS: Actor = { kind: "atlas", name: "Atlas" };
 const ENGINE: Actor = { kind: "engine", name: "Relay" };
 const MAX_PARALLEL = 2;
 const MAX_LINE = 1_000_000;
+const BAD_PLAN = "Plan inutilisable. ";
 
 interface Live {
   child: ChildProcess;
@@ -151,12 +154,25 @@ export class Engine {
     const dir = this.workspace("ATLAS");
     fs.rmSync(dir, { recursive: true, force: true });
     prepareWorkspace(this.opt.projectDir, dir);
+    const open = this.state.plans.find((p) => !p.decided);
+    const problem = this.planProblem();
+    // Une conversation appartient à un outil. En changeant d'outil, Atlas repart avec les derniers messages.
+    const session = this.state.atlasSession?.tool === agent.tool ? this.state.atlasSession.id : undefined;
+    const past = this.recentChat();
     this.record("chat.message", actor, { text });
     const ctx: LaunchContext = {
       taskId: "", role: "plan", agent, workspace: dir, comments: [], done: [], request: text, tools,
-      ...(this.state.atlasSession ? { session: this.state.atlasSession } : {}),
+      ...(open ? { openPlan: this.planTasks(open.id) } : {}),
+      ...(problem ? { planProblem: problem } : {}),
+      ...(Object.values(this.state.tasks).some((t) => t.acceptedVersion > 0) ? { situation: situation(this.state, this.followed()) } : {}),
+      ...(session ? { session } : past.length ? { history: past } : {}),
     };
     return this.start(actor, ctx, this.opt.adapters[agent.tool]!, 0, false);
+  }
+
+  private recentChat(): string[] {
+    return this.events.filter((e) => e.type === "chat.message" || (e.type === "agent.message" && this.state.runs[e.data.runId]?.role === "plan"))
+      .slice(-10).map((e) => `${e.type === "chat.message" ? "X" : "Atlas"} : ${String(e.data.text).slice(0, 1000)}`);
   }
 
   private atlasRefusal(agent: AgentRef): TextCode | null {
@@ -177,6 +193,43 @@ export class Engine {
     for (const p of this.state.plans) if (!p.decided) this.dropPlan(ATLAS, p.id, TEXTS.plan_replaced);
     const request = this.events.findLast((e) => e.type === "chat.message" && e.actor.kind === "user")?.data.text ?? "";
     this.record("plan.proposed", ATLAS, { planId: randomUUID(), runId: run.id, request, summary: made.summary, tasks: made.tasks, reason: TEXTS.created });
+  }
+
+  /** Raison du dernier refus, seulement si la toute dernière réponse d'Atlas était un plan inutilisable. */
+  private planProblem(): string | undefined {
+    const last = this.events.findLast((e) => e.type === "run.ended" && this.state.runs[e.data.runId]?.role === "plan");
+    return last?.data.detail.startsWith(BAD_PLAN) ? last.data.detail.slice(BAD_PLAN.length) : undefined;
+  }
+
+  private planTasks(planId: string): PlannedTask[] {
+    return this.openPlan(planId).taskIds.map((taskId) => ({ taskId, contract: this.task(taskId).contracts.at(-1)! }));
+  }
+
+  /** X modifie une tâche du plan avant de l'accepter. L'ancienne version reste dans le journal. */
+  editPlanTask(actor: Actor, planId: string, taskId: string, change: TaskChange, tools: ToolInfo[]) {
+    this.userOnly(actor);
+    this.savePlan(actor, planId, taskId, (tasks) => editPlan(tasks, taskId, change, tools));
+  }
+
+  removePlanTask(actor: Actor, planId: string, taskId: string) {
+    this.userOnly(actor);
+    if (this.openPlan(planId).taskIds.length === 1) throw new Refused("bad_state", "C'est la seule tâche du plan : refuse plutôt le plan");
+    this.savePlan(actor, planId, taskId, (tasks) => withoutTask(tasks, taskId), true);
+  }
+
+  /** Tout dans un seul enregistrement : un arrêt au milieu ne laisse pas un plan à moitié modifié. */
+  private savePlan(actor: Actor, planId: string, taskId: string, make: (tasks: PlannedTask[]) => PlannedTask[], removed = false) {
+    const before = this.planTasks(planId);
+    if (!before.some((t) => t.taskId === taskId)) throw this.refuse("unknown_task");
+    if (before.some((t) => this.task(t.taskId).state !== "draft")) throw this.refuse("bad_state");
+    const tasks = make(before).filter((t) => JSON.stringify(t.contract) !== JSON.stringify(this.task(t.taskId).contracts.at(-1)));
+    if (tasks.length === 0 && !removed) return;
+    for (const t of tasks) {
+      const bad = missingFields(t.contract);
+      if (bad.length > 0) throw new Refused("incomplete", `${TEXTS.incomplete} : ${bad.join(", ")}`);
+    }
+    this.record("plan.edited", actor, { planId, tasks, ...(removed ? { removed: taskId } : {}) },
+      removed ? { taskId, to: "cancelled", reason: TEXTS.plan_removed } : undefined);
   }
 
   acceptPlan(actor: Actor, planId: string) {
@@ -270,7 +323,10 @@ export class Engine {
       // L'essai a pris du temps : tout revérifier avant de lancer.
       const late = this.closing ? "engine_paused" : this.launchRefusal(actor, t, role, true);
       if (late) throw this.refuseLaunch(actor, t, late);
-      const session = t.sessions[role];
+      const past = Object.values(this.state.runs).filter((r) => r.taskId === taskId && r.role === role);
+      // Reprendre la conversation seulement après une coupure. Une correction repart avec une consigne courte.
+      const resume = role === "work" && ["paused", "interrupted"].includes(t.state) && past.at(-1)?.agent.tool === agent.tool;
+      const session = resume ? t.sessions[role] : undefined;
       const ctx: LaunchContext = {
         taskId, role, agent, contract, workspace: dir, comments: t.comments,
         done: Object.values(this.state.actions).filter((a) => a.taskId === taskId && a.status === "done")
@@ -283,6 +339,11 @@ export class Engine {
         }),
         ...(role === "review" ? { diff: this.diff(taskId).map((f) => f.text).join("\n") } : {}),
       };
+      const goal = this.state.plans.find((p) => p.taskIds.includes(taskId) && p.taskIds.length > 1)?.summary;
+      ctx.briefing = briefing({
+        role, contract, comments: t.comments, problems: problems(t, role, this.lastWork(taskId)), started: past.length > 0,
+        ...(goal ? { goal } : {}), ...(ctx.handoffs ? { handoffs: ctx.handoffs } : {}), ...(ctx.diff !== undefined ? { diff: ctx.diff } : {}),
+      });
       return this.start(actor, ctx, adapter, t.acceptedVersion, safe);
     } finally {
       this.launching.delete(taskId);
@@ -293,19 +354,36 @@ export class Engine {
   async runReady(): Promise<string[]> {
     const started: string[] = [];
     if (this.state.mode !== "auto" || this.state.paused) return started;
-    for (const t of Object.values(this.state.tasks)) {
-      if (this.live.size >= MAX_PARALLEL) break;
-      const review = t.state === "to_verify" && this.needsReview(t);
-      // Un seul nouvel essai après un échec ou un agent disparu.
-      const retry = (t.state === "failed" || t.state === "interrupted") && t.failures <= 1;
-      if (!review && !retry && t.state !== "ready") continue;
+    const tried = new Set<string>();
+    while (this.live.size < MAX_PARALLEL) {
+      // Recalculé après chaque lancement : une tâche partie peut en retenir une autre.
+      const next: Launch | undefined = nextLaunches(this.state, this.followed()).find((n) => !tried.has(n.taskId));
+      if (!next) break;
+      tried.add(next.taskId);
       try {
-        started.push(await this.launch(ATLAS, t.id, review ? "review" : "work"));
+        started.push(await this.launch(ATLAS, next.taskId, next.role));
       } catch (e) {
         if (!(e instanceof Refused)) throw e;
       }
     }
     return started;
+  }
+
+  /** Atlas fait le point avec X quand un plan n'avance plus sans lui. Aucun quota. */
+  reportPlans() {
+    if (this.closing) return;
+    for (const p of this.state.plans) {
+      const r = report(this.state, p, this.followed());
+      if (r) this.record("atlas.report", ATLAS, { planId: p.id, ...r });
+    }
+  }
+
+  private followed() { return { launching: this.launching, needsReview: (t: Task) => this.needsReview(t) }; }
+
+  private lastWork(taskId: string) {
+    const run = Object.values(this.state.runs).filter((r) => r.taskId === taskId && r.role === "work").at(-1);
+    const end = run && this.events.findLast((e) => e.type === "run.ended" && e.data.runId === run.id);
+    return run && { run, detail: String(end?.data.detail ?? "") };
   }
 
   private launchRefusal(actor: Actor, t: Task, role: "work" | "review", mine = false): TextCode | null {
@@ -317,6 +395,7 @@ export class Engine {
     if (t.acceptedVersion === 0 || t.acceptedVersion !== t.contracts.length) return "not_accepted";
     const c = this.contract(t);
     if (c.dependencies.some((d) => this.state.tasks[d]?.state !== "validated")) return "deps";
+    if (role === "work" && heldBy(this.state, t, this.launching)) return "overlap";
     if (!Object.hasOwn(this.opt.adapters, (role === "work" ? c.agent : c.reviewer!).tool)) return "no_adapter";
     const u = this.usage();
     if (u.launches >= this.state.cap.launches || u.workMs >= this.state.cap.workMs) return "cap";
@@ -543,7 +622,7 @@ export class Engine {
       if (outcome === "done" && live.plan !== undefined) {
         try { this.receivePlan(run, live.plan); } catch (e) {
           if (!(e instanceof Refused)) throw e;
-          detail = `Plan inutilisable. ${e.message}`;
+          detail = BAD_PLAN + e.message;
         }
       }
       this.record("run.ended", ENGINE, { runId, taskId: "", outcome, detail, workMs, workMsIsMinimum: false });
@@ -772,11 +851,12 @@ export class Engine {
   private enough(t: Task, fresh: Evidence[]): boolean {
     const checks = fresh.filter((e) => e.kind === "check");
     return checks.length > 0 && checks.every((e) => e.ok !== false)
-      && (this.contract(t).verification !== "risky" || fresh.filter((e) => e.kind === "review").at(-1)?.ok === true);
+      && (!this.contract(t).reviewer || fresh.filter((e) => e.kind === "review").at(-1)?.ok === true);
   }
 
-  private needsReview(t: Task): boolean {
-    return this.contract(t).verification === "risky" && !this.freshEvidence(t).some((e) => e.kind === "review");
+  /** Un second agent est nommé et n'a pas encore vérifié cette version. */
+  needsReview(t: Task): boolean {
+    return !!this.contract(t).reviewer && !this.freshEvidence(t).some((e) => e.kind === "review");
   }
 
   private addEvidence(taskId: string, by: string, kind: Evidence["kind"], ok: boolean | null, detail: string, contractVersion: number, snap: Snapshot) {

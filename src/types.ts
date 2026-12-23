@@ -16,7 +16,7 @@ export interface AgentRef { name: string; tool: string; model?: string }
 export interface Tokens { input: number; output: number; cacheRead: number; cacheWrite: number }
 export interface Quota { windows: { name: string; usedPercent: number; resetsAt: string }[]; at: string }
 
-export interface Plan { id: string; request: string; summary: string; taskIds: string[]; decided?: "accepted" | "refused" }
+export interface Plan { id: string; request: string; summary: string; taskIds: string[]; decided?: "accepted" | "refused"; report?: { text: string; runs: number; complete: boolean } }
 export interface FileChange { path: string; before: string | null; after: string | null }
 
 /** "manual" ne peut pas être vérifiée par le moteur : elle reste affichée « non testé ». */
@@ -127,7 +127,7 @@ export interface State {
   quotas: Record<string, Quota>;
   plans: Plan[];
   atlasRun?: string;
-  atlasSession?: string;
+  atlasSession?: { id: string; tool: string };
 }
 
 /** Un changement d'état voyage dans le même enregistrement que sa cause : il n'y a pas d'entre-deux. */

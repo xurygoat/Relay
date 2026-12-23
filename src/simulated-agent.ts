@@ -32,6 +32,7 @@ function act(step: Step, workspace: string) {
 async function run(m: LaunchContext & { scenario: Scenario }) {
   const s = m.scenario;
   survive = s.surviveMs ?? 0;
+  if (s.session) send({ t: "session", session: s.session });
   if (s.say) send({ t: "message", text: s.say });
   const done = new Set(m.done.map((d) => `${d.kind} ${d.target}`));
   let n = 0;

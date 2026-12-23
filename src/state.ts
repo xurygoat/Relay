@@ -34,7 +34,12 @@ export function apply(s: State, e: EventRecord): void {
       for (const t of d.tasks) newTask(t.taskId, t.contract, d.reason);
       s.plans.push({ id: d.planId, request: d.request, summary: d.summary, taskIds: d.tasks.map((t: any) => t.taskId) });
       break;
+    case "plan.edited":
+      for (const t of d.tasks) s.tasks[t.taskId]!.contracts.push(t.contract);
+      if (d.removed) { const p = s.plans.find((x) => x.id === d.planId)!; p.taskIds = p.taskIds.filter((t) => t !== d.removed); }
+      break;
     case "plan.decided": s.plans.find((p) => p.id === d.planId)!.decided = d.decision; break;
+    case "atlas.report": s.plans.find((p) => p.id === d.planId)!.report = { text: d.text, runs: d.runs, complete: d.complete }; break;
     case "contract.proposed": task().contracts.push(d.contract); break;
     case "contract.accepted": { const t = task(); t.acceptedVersion = d.version; t.failures = 0; break; }
     case "launch.refused": task().lastRefusal = d.code; break;
@@ -79,7 +84,7 @@ export function apply(s: State, e: EventRecord): void {
     case "usage.reported": s.tokens[d.runId] = d.tokens; break;
     case "quota.reported": s.quotas[d.tool] = d.quota; break;
     case "run.session":
-      if (s.runs[d.runId]!.role === "plan") s.atlasSession = d.session;
+      if (s.runs[d.runId]!.role === "plan") s.atlasSession = { id: d.session, tool: s.runs[d.runId]!.agent.tool };
       else task().sessions[s.runs[d.runId]!.role] = d.session;
       break;
     case "workspace.reset": { const t = task(); t.sessions = {}; delete t.applied; break; }
