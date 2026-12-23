@@ -73,6 +73,25 @@ test("Atlas reste à part tandis que le plafond couvre tous les rôles", () => {
   assert.equal(data.money, null);
 });
 
+test("la réponse d’un collègue est mesurée avec les agents, par outil et par modèle", () => {
+  const state = emptyState();
+  const at = "2026-12-22T10:00:00";
+  ended(state, "atlas", at, "plan");
+  ended(state, "collegue", at, "reply");
+  state.runs.collegue!.agent.model = "faux-b";
+  state.tokens.collegue = { input: 12, output: 3, cacheRead: 0, cacheWrite: 0 };
+  const data = measures(state, new Date(at));
+  assert.deepEqual(data.tasks, { launches: 1, workMs: 1_000, workMsIsMinimum: false });
+  assert.deepEqual(data.project.tasks, data.tasks);
+  for (const [outil] of [data.dayByTool, data.project.byTool]) {
+    assert.equal(outil!.atlas.launches, 1);
+    assert.equal(outil!.tasks.launches, 1);
+    assert.deepEqual(outil!.models.find((m) => m.model === "faux-b")?.tasks.categories[0],
+      { key: "input", value: 12, reports: 1 });
+  }
+  assert.ok(data.tokens.some((g) => g.role === "reply" && g.launches === 1));
+});
+
 test("des tokens ou un temps en cours absents restent non disponibles", () => {
   const state = emptyState();
   const debut = "2026-12-22T10:00:00";
@@ -84,6 +103,81 @@ test("des tokens ou un temps en cours absents restent non disponibles", () => {
   assert.deepEqual(data.tokens[0]?.categories.map((c) => c.value), [null, null, null, null]);
   assert.deepEqual(data.quotas, [{ tool: "codex", at: null, ageMs: null, windows: [] }]);
   assert.equal(measures(state, new Date(debut), { workMsByRun: new Map([["actif", 0]]) }).usage.workMs, 0);
+});
+
+test("Atlas seul en cours est attribué au jour local de son lancement", () => {
+  const state = emptyState();
+  const debut = "2026-12-21T23:59:59";
+  ended(state, "atlas", debut, "plan");
+  delete state.runs.atlas!.ended;
+  state.runs.atlas!.agent.model = "modèle A";
+  const live = { workMsByRun: new Map([["atlas", 2_000]]) };
+  const avant = measures(state, new Date(debut), live);
+  assert.equal(avant.dayByTool[0]?.atlas.launches, 1);
+  assert.equal(avant.dayByTool[0]?.tasks.launches, 0);
+  const apres = measures(state, new Date("2026-12-22T00:00:01"), live);
+  assert.equal(apres.atlas.launches, 0);
+  assert.deepEqual(apres.dayByTool, []);
+  assert.deepEqual(apres.project.atlas, { launches: 1, workMs: 2_000, workMsIsMinimum: false });
+  assert.equal(apres.project.tasks.launches, 0);
+  const modele = apres.project.byTool[0]?.models[0];
+  assert.equal(modele?.model, "modèle A");
+  assert.equal(modele?.atlas.workMs, 2_000);
+  assert.deepEqual(modele?.atlas.categories.map((c) => c.value), [null, null, null, null]);
+});
+
+test("un ancien lancement sans rôle reste compté avec les agents", () => {
+  const state = emptyState();
+  const debut = "2026-12-22T10:00:00";
+  ended(state, "ancien", debut);
+  Reflect.deleteProperty(state.runs.ancien!, "role");
+  state.tokens.ancien = { input: 0, output: 3, cacheRead: 0, cacheWrite: 0 };
+  const data = measures(state, new Date(debut));
+  assert.equal(data.project.atlas.launches, 0);
+  assert.equal(data.project.tasks.launches, 1);
+  assert.equal(data.dayByTool[0]?.tasks.categories[0]?.value, 0);
+  assert.equal(data.dayByTool[0]?.models[0]?.model, null);
+  assert.equal(data.project.byTool[0]?.models[0]?.tasks.categories[1]?.value, 3);
+});
+
+test("les relevés partiels restent séparés par rôle d’usage, outil et modèle", () => {
+  const state = emptyState();
+  const debut = "2026-12-22T10:00:00";
+  ended(state, "atlas", debut, "plan");
+  ended(state, "travail", debut);
+  ended(state, "actif", debut, "review");
+  ended(state, "sansModele", debut);
+  ended(state, "claude", debut, "review", "claude");
+  ended(state, "futur", "2026-12-22T10:00:01", "plan", "claude");
+  for (const id of ["atlas", "travail", "actif", "claude"]) state.runs[id]!.agent.model = "commun";
+  delete state.runs.actif!.ended;
+  state.tokens.atlas = { input: 30, output: 2, cacheRead: 0, cacheWrite: 0 };
+  state.tokens.travail = { input: 10, output: 3, cacheRead: 12, cacheWrite: 0 };
+  Reflect.deleteProperty(state.tokens.travail, "output");
+  state.tokens.actif = { input: 5, output: 4, cacheRead: 0, cacheWrite: 0 };
+  state.tokens.claude = { input: 100, output: 60, cacheRead: 0, cacheWrite: 0 };
+  const data = measures(state, new Date(debut));
+  assert.deepEqual(data.dayByTool, data.project.byTool);
+  const [codex, claude] = data.dayByTool;
+  assert.equal(codex?.tool, "codex");
+  assert.equal(claude?.tool, "claude");
+  assert.equal(claude?.atlas.launches, 0);
+  assert.equal(claude?.models[0]?.tasks.categories[0]?.value, 100);
+  assert.equal(codex?.atlas.categories[0]?.value, 30);
+  assert.equal(codex?.tasks.launches, 3);
+  assert.equal(codex?.tasks.workMs, 2_000);
+  assert.equal(codex?.tasks.workMsIsMinimum, true);
+  assert.deepEqual(codex?.tasks.categories.slice(0, 2), [
+    { key: "input", value: 15, reports: 2 },
+    { key: "output", value: 4, reports: 1 },
+  ]);
+  const [commun, inconnu] = codex!.models;
+  assert.equal(commun?.model, "commun");
+  assert.equal(commun?.tasks.launches, 2);
+  assert.deepEqual(commun?.tasks.categories[1], { key: "output", value: 4, reports: 1 });
+  assert.equal(inconnu?.model, null);
+  assert.equal(inconnu?.tasks.launches, 1);
+  assert.equal(inconnu?.tasks.categories[0]?.value, null);
 });
 
 test("chaque fenêtre de quota expire à son heure de remise à zéro", () => {

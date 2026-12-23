@@ -97,6 +97,9 @@ export function monter(racine, actions) {
   const modele = champ(ligneOutil, "Modèle (facultatif)", "input", 120);
   modele.placeholder = "Laisse vide pour le modèle habituel de l’outil";
 
+  const choixModele = champ(ligneOutil, "Modèle", "select");
+  const etatModeles = element("p", "Liste des modèles Codex non disponible.", ligneOutil);
+
   const mission = champ(formulaire, "Mission", "textarea", 500);
   mission.rows = 3;
   mission.placeholder = "Décris en quelques mots ce que ce rôle doit faire.";
@@ -182,6 +185,22 @@ export function monter(racine, actions) {
     outil.value = valeur;
   }
 
+  function modeles(valeur) {
+    const codex = outil.value === "codex";
+    modele.parentElement.hidden = modele.disabled = codex;
+    choixModele.parentElement.hidden = choixModele.disabled = !codex;
+    etatModeles.hidden = !codex || Boolean(donnees.codexModels?.length);
+    if (!codex) {
+      modele.value = valeur;
+      return;
+    }
+    const choix = (donnees.codexModels ?? []).map(({ model, label }) => [model, label]);
+    const manque = valeur && !choix.some(([id]) => id === valeur);
+    options(choixModele, [["", "Modèle par défaut"], ...choix, ...(manque ? [[valeur, valeur + " (non disponible)"]] : [])]);
+    if (manque) choixModele.lastElementChild.disabled = true;
+    choixModele.value = valeur;
+  }
+
   function editer(role, focus = false) {
     edition = role?.id;
     if (role) confirmation = undefined;
@@ -193,7 +212,7 @@ export function monter(racine, actions) {
     genre.value = role?.kind ?? "work";
     genre.disabled = Boolean(role && depart.includes(role.id));
     outils(role ? role.tool ?? "" : donnees.tools[0]?.tool ?? "");
-    modele.value = role?.model ?? "";
+    modeles(role?.model ?? "");
     for (const entree of cases) entree.checked = role?.rights.includes(entree.value) ?? false;
     montrerDroits();
     if (role && focus) {
@@ -259,7 +278,11 @@ export function monter(racine, actions) {
         : role.tool || "non disponible";
       const ligneOutil = meta(metas, "Outil :", texteOutil, info ? undefined : "equipe-alerte");
       if (!info && role.tool) element("span", "Outil non installé ou indisponible", ligneOutil);
-      const modeleChoisi = role.model || info?.model;
+      const modeleChoisi = role.tool === "codex"
+        ? role.model
+          ? donnees.codexModels?.find(({ model }) => model === role.model)?.label ?? role.model + " (non disponible)"
+          : "Modèle par défaut"
+        : role.model || info?.model;
       meta(metas, "Modèle :", modeleChoisi || "celui habituel de l’outil");
       element("p", decrireDroits(role), ligne).classList.add("equipe-droits-texte");
 
@@ -283,6 +306,7 @@ export function monter(racine, actions) {
   });
 
   genre.addEventListener("change", montrerDroits);
+  outil.addEventListener("change", () => modeles(outil.value === "codex" || modele.disabled ? "" : modele.value));
   formulaire.addEventListener("submit", (event) => {
     event.preventDefault();
     const role = {
@@ -290,7 +314,7 @@ export function monter(racine, actions) {
       mission: mission.value,
       kind: genre.value,
       tool: outil.value || null,
-      model: modele.value.trim(),
+      model: choixModele.disabled ? modele.value.trim() : choixModele.value,
       rights: genre.value === "work" ? cases.filter((c) => c.checked).map((c) => c.value) : [],
     };
     const estEdition = Boolean(edition);
@@ -319,6 +343,7 @@ export function monter(racine, actions) {
     if (edition && !donnees.roles.some((r) => r.id === edition)) editer();
     if (confirmation && !donnees.roles.some((r) => r.id === confirmation)) confirmation = undefined;
     outils(premierDessin ? donnees.tools[0]?.tool ?? "" : outil.value);
+    modeles(choixModele.disabled ? modele.value : choixModele.value);
     premierDessin = false;
     rendreListe();
 

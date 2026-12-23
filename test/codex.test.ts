@@ -5,16 +5,197 @@ import path from "node:path";
 import http from "node:http";
 import { setTimeout as sleep } from "node:timers/promises";
 import { USER, type Engine, type Options } from "../src/engine.ts";
+import { spawn } from "node:child_process";
+import { createInterface } from "node:readline";
+import { fileURLToPath } from "node:url";
+import { App } from "../src/app.ts";
 import { CodexAdapter, codexLoggedIn, findCodex, probe, settings } from "../src/codex.ts";
+import { readCodexModels } from "../src/codex-models.ts";
 import { prepare, read } from "../src/codex-tools.ts";
 import { fileHash } from "../src/workspace.ts";
 import { fakeCodexModel, outputs, said, type Script } from "./fake-codex-model.ts";
-import { open, ready, sandbox, until } from "./helpers.ts";
+import { contract, open, ready, sandbox, until } from "./helpers.ts";
 
 const exe = findCodex();
 const skip = exe ? false : "Codex n'est pas installé";
 const agent = { name: "Nova", tool: "codex", model: "gpt-5.5" };
 const file = (e: Engine, id: string) => path.join(e.workspace(id), "src", "a.txt");
+
+// Serveur JSON-RPC sur stdin et stdout, sans CLI Codex ni réseau.
+const fauxServeur = String.raw`
+const mode = process.argv[1];
+if (process.argv[2] !== "app-server") process.exit(1);
+let initialized = false;
+let model;
+let requests = 0;
+const send = (value) => console.log(JSON.stringify(value));
+const lines = require("node:readline").createInterface({ input: process.stdin });
+lines.on("line", (line) => {
+  const { id, method, params } = JSON.parse(line);
+  const reply = (result) => send({ id, result });
+  switch (method) {
+    case "initialize": return reply({ userAgent: "faux" });
+    case "initialized": initialized = true; return;
+    case "account/read":
+      if (!initialized || params.refreshToken !== false) process.exit(1);
+      return reply({ account: mode === "déconnecté" ? null : { type: "chatgpt" }, requiresOpenaiAuth: true });
+    case "account/rateLimits/read": return reply({ rateLimits: {} });
+    case "config/read": return reply({ config: {} });
+    case "model/list":
+      if (mode === "lent") {
+        setInterval(() => {}, 1000);
+        return;
+      }
+      if (mode === "ancien") return send({ id, error: { code: -32601, message: "inconnu" } });
+      if (++requests === 1 && params.cursor === undefined) {
+        return reply({ data: [{ id: "1", model: "faux-a", displayName: "Faux A" }], nextCursor: "page 2" });
+      }
+      if (requests !== 2 || params.cursor !== "page 2") process.exit(1);
+      if (mode === "illisible") return reply({ data: [{ id: "2", model: 7 }], nextCursor: null });
+      if (mode === "boucle") return reply({ data: [], nextCursor: "page 2" });
+      return reply({ data: [{ id: "2", model: "faux-b", displayName: "Faux B" }], nextCursor: null });
+    case "thread/resume":
+    case "thread/start":
+      if (mode === "catalogue" || mode === "disparu" || (params.model && requests !== 2)) process.exit(1);
+      model = params.model;
+      return reply({
+        model, thread: { id: "conversation" }, activePermissionProfile: { id: "relay-lecture" },
+        sandbox: { type: "readOnly", networkAccess: false }, approvalPolicy: "never",
+      });
+    case "turn/start":
+      if (mode === "catalogue" || mode === "disparu") process.exit(1);
+      reply({ turn: { id: "tour" } });
+      send({ method: "item/completed", params: { item: { type: "agentMessage", text: model || "défaut" } } });
+      send({ method: "turn/completed", params: { turn: { status: "completed" } } });
+      return;
+    default: process.exit(1);
+  }
+});
+`;
+const argsServeur = (mode: string) => ["-e", fauxServeur, "--", mode];
+const catalogue = [
+  { model: "faux-a", label: "Faux A" },
+  { model: "faux-b", label: "Faux B" },
+];
+
+test("modèles Codex : deux pages et une lecture en mémoire", async () => {
+  const adapter = new CodexAdapter(process.execPath);
+  let launches = 0;
+  adapter.extra = () => { launches++; return { exe: process.execPath, args: argsServeur("catalogue") }; };
+  const first = adapter.models();
+  assert.equal(adapter.models(), first);
+  assert.deepEqual(await first, catalogue);
+  assert.equal(adapter.models(), first);
+  assert.equal(launches, 1);
+});
+
+test("modèles Codex : serveur ancien, déconnecté ou réponse mal formée", async () => {
+  for (const mode of ["ancien", "déconnecté", "illisible", "boucle"]) {
+    assert.equal(await readCodexModels(process.execPath, argsServeur(mode), process.env), null, mode);
+  }
+  assert.equal(await readCodexModels(path.join(process.cwd(), "codex-absent.exe"), [], process.env), null);
+});
+
+test("modèles Codex : délai dépassé et serveur fermé", async () => {
+  assert.equal(await readCodexModels(process.execPath, argsServeur("lent"), process.env, 750), null);
+});
+
+test("modèles Codex : choix indépendant de chaque rôle, y compris Atlas", async () => {
+  const base = sandbox();
+  const root = path.join(base, "réglages Relay");
+  const adapter = new CodexAdapter(process.execPath);
+  adapter.extra = () => ({ exe: process.execPath, args: argsServeur("catalogue") });
+  let app = new App(root, { codex: adapter });
+  try {
+    app.setTool("codex", "sonnet");
+    const id = app.addProject(path.join(base, "projet"));
+    const equipe = async () => {
+      const view = await app.view(id);
+      assert.ok("equipe" in view && view.equipe);
+      return view.equipe;
+    };
+    assert.equal((await equipe()).codexModels, null, "la page n'attend pas Codex");
+    await adapter.models();
+    const first = await equipe();
+    assert.deepEqual(first.codexModels, catalogue);
+    const [atlas, nova, vega] = first.roles;
+    for (const [role, model] of [[atlas!, "faux-b"], [nova!, "faux-a"], [vega!, "faux-b"]] as const) {
+      await app.act(id, "teamUpdate", { id: role.id, role: { ...role, model } });
+    }
+    await assert.rejects(app.act(id, "teamUpdate", { id: "atlas", role: { ...atlas, model: "faux-ancien" } }), /indisponible/);
+    await app.close();
+    app = new App(root, { codex: adapter });
+    const reopened = await equipe();
+    assert.deepEqual(reopened.roles.map((role) => role.model), ["faux-b", "faux-a", "faux-b"]);
+    const e = await app.engine(id);
+    const c = contract({ agent: { name: nova!.name, tool: "codex", model: "faux-a", teamRoleId: nova!.id } });
+    assert.equal(app["colleagues"](id, c, c.agent).helpers.find((h) => h.name === vega!.name)?.agent.model, "faux-b");
+    assert.equal(e["opt"].arbiter?.(c.agent)?.model, "faux-b");
+    const ancienAgent = { ...c.agent, tool: "claude", model: "sonnet" };
+    const taskId = e.createTask(USER, { ...c, agent: ancienAgent });
+    e.acceptContract(USER, taskId, 1);
+    const next = app["colleagues"](id, { ...c, agent: ancienAgent }, ancienAgent).successors.find((s) => s.contract.agent.name === nova!.name)!;
+    assert.deepEqual(next.contract.agent, c.agent);
+    e["record"]("run.starting", USER, { taskId, role: "work", runId: "passation-test", agent: ancienAgent, contractVersion: 1 },
+      { taskId, to: "running", reason: "Travail en cours" });
+    e["record"]("run.ended", USER, { taskId, runId: "passation-test", outcome: "done", workMs: 0, workMsIsMinimum: false,
+      handover: { from: ancienAgent.name, to: next.name, text: "Continuer", status: "proposed" } },
+    { taskId, to: "paused", reason: "Passation proposée" });
+    await app.act(id, "handoverAccept", { task: taskId, handover: e.state.tasks[taskId]!.handover!.id });
+    assert.deepEqual(e.state.tasks[taskId]?.contracts.at(-1)?.agent, c.agent);
+    app.disconnected.add("codex");
+    assert.equal((await equipe()).codexModels, null);
+    await app.act(id, "teamUpdate", { id: "atlas", role: { ...reopened.roles[0], model: "" } });
+    assert.equal((await equipe()).roles[0]?.model, undefined);
+  } finally {
+    await app.close();
+  }
+});
+
+async function lancerModele(mode: string, model?: string, session?: string, role: "work" | "plan" | "reply" = "work") {
+  const agentPath = fileURLToPath(new URL("../src/codex-agent.ts", import.meta.url));
+  const p = spawn(process.execPath, [agentPath], { windowsHide: true, stdio: ["pipe", "pipe", "inherit"], timeout: 8000 });
+  const messages: { t: string; text?: string; detail?: string }[] = [];
+  const closed = new Promise<number | null>((ok, fail) => { p.once("close", ok); p.once("error", fail); });
+  p.stdin.on("error", () => {});
+  createInterface({ input: p.stdout }).on("line", (line) => {
+    const message = JSON.parse(line);
+    messages.push(message);
+    if (message.t === "done" || message.t === "failed") p.stdin.end();
+  });
+  p.stdin.write(JSON.stringify({
+    t: "start", exe: process.execPath, args: argsServeur(mode), workspace: process.cwd(), role,
+    agent: { name: "Nova", tool: "codex", model }, session,
+    ...(role === "reply" ? { replyTo: { as: "question", from: "Atlas", to: "Nova" } } : {}), briefing: "Essaie le modèle.",
+    contract: { objective: "Essai", scope: [], rights: [], criteria: [], proofs: [], dependencies: [] },
+  }) + "\n");
+  assert.equal(await closed, 0);
+  return messages;
+}
+
+test("modèles Codex : modèle choisi transmis au lancement et à la reprise", async () => {
+  for (const session of [undefined, "conversation"]) {
+    const messages = await lancerModele("lancement", "faux-b", session, session ? "work" : "plan");
+    assert.equal(messages.at(-1)?.t, "done", JSON.stringify(messages));
+    assert.equal(messages.find((m) => m.t === "message")?.text, "faux-b");
+  }
+});
+
+test("modèles Codex : un collègue répond avec le modèle choisi", async () => {
+  const messages = await lancerModele("lancement", "faux-b", undefined, "reply");
+  assert.equal(messages.at(-1)?.t, "done", JSON.stringify(messages));
+  assert.equal(messages.find((m) => m.t === "reply")?.text, "faux-b");
+});
+
+test("modèles Codex : modèle disparu refusé et défaut utilisable", async () => {
+  const messages = await lancerModele("disparu", "faux-ancien");
+  assert.equal(messages.at(-1)?.t, "failed");
+  assert.match(messages.at(-1)?.detail ?? "", /faux-ancien.*plus disponible/);
+  assert.ok(!messages.some((m) => m.t === "session"));
+  const fallback = await lancerModele("ancien");
+  assert.equal(fallback.at(-1)?.t, "done", JSON.stringify(fallback));
+  assert.equal(fallback.find((m) => m.t === "message")?.text, "défaut");
+});
 
 /** Réglages hostiles : tout est permis, avec une règle « toujours accepter », un serveur MCP et une notification. */
 function home(base: string, extra = "") {

@@ -4,7 +4,7 @@ import { overlap } from "./plan.ts";
 import { normalizeRelative } from "./paths.ts";
 import { STATES, TEXTS } from "./texts.ts";
 
-export interface Launch { taskId: string; role: "work" | "review" }
+export interface Launch { taskId: string; role: "work" | "review"; retry?: true }
 export interface Report { text: string; runs: number; complete: boolean }
 /** Ce que seul le moteur sait. */
 export interface Live {
@@ -53,10 +53,10 @@ export function heldBy(s: State, t: Task, launching: ReadonlySet<string>): strin
   })?.id;
 }
 
-/** Relectures déjà lancées pour le travail actuel. Un arrêt de Relay ne compte pas contre l'agent. */
+/** Relectures lancées pour le travail actuel et la version acceptée. */
 function reviewTries(s: State, t: Task) {
   const runs = runsOf(s, t.id);
-  const since = runs.slice(runs.findLastIndex((r) => r.role === "work") + 1).filter((r) => r.role === "review" && r.ended?.outcome !== "crash");
+  const since = runs.slice(runs.findLastIndex((r) => r.role === "work") + 1).filter((r) => r.role === "review" && r.contractVersion === t.acceptedVersion);
   return { count: since.length, stopped: since.at(-1)?.ended?.outcome === "stopped" };
 }
 
@@ -67,13 +67,15 @@ export function nextLaunches(s: State, live: Live): Launch[] {
     if (t.activeRun || live.launching.has(t.id)) continue;
     if (t.state === "to_verify") {
       const tries = reviewTries(s, t);
-      if (live.needsReview(t) && !tries.stopped && tries.count <= RETRIES) reviews.push({ taskId: t.id, role: "review" });
+      if (live.needsReview(t) && !tries.stopped && tries.count <= RETRIES) reviews.push({ taskId: t.id, role: "review", ...(tries.count > 0 ? { retry: true } : {}) });
       continue;
     }
-    const retry = (t.state === "failed" || t.state === "interrupted") && t.failures <= RETRIES;
+    // X vient de dire ce qui s'est passé : la tâche repart, sauf si son second essai a déjà servi.
+    const settled = t.state === "interrupted" && t.reason === TEXTS.resolved && t.failures <= RETRIES;
+    const retry = settled || (!t.correctionDemandee && t.failures === RETRIES && (t.state === "failed" || (t.state === "interrupted" && t.reason !== TEXTS.resolved)));
     if (!retry && t.state !== "ready") continue;
     if (accepted(t).dependencies.some((d) => s.tasks[d]?.state !== "validated") || heldBy(s, t, live.launching)) continue;
-    (retry ? retries : fresh).push({ taskId: t.id, role: "work" });
+    (retry ? retries : fresh).push({ taskId: t.id, role: "work", ...(retry ? { retry: true } : {}) });
   }
   return [...reviews, ...retries, ...fresh];
 }

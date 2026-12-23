@@ -2,6 +2,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { randomUUID } from "node:crypto";
 import type { ToolInfo } from "./adapter.ts";
+import { teamRightMissing, teamRoleChanged, teamUnreadable } from "./texts.ts";
 import { Refused } from "./types.ts";
 import type { AgentRef, Contract, Right, Role } from "./types.ts";
 
@@ -76,6 +77,10 @@ function defaults(tools: readonly ToolInfo[]): Team {
   };
 }
 
+function parseRoles(raw: string): TeamRole[] {
+  return validateRoles(JSON.parse(raw.replace(/^\uFEFF/, "")));
+}
+
 export function readTeam(dataDir: string, tools: readonly ToolInfo[]): Team {
   const file = path.join(dataDir, "equipe.json");
   let raw: string;
@@ -86,7 +91,7 @@ export function readTeam(dataDir: string, tools: readonly ToolInfo[]): Team {
     throw error;
   }
   try {
-    return { roles: validateRoles(JSON.parse(raw.replace(/^\uFEFF/, ""))), tools };
+    return { roles: parseRoles(raw), tools };
   } catch (error) {
     if (!(error instanceof SyntaxError || error instanceof Refused)) throw error;
     fs.renameSync(file, file + ".abime-" + randomUUID());
@@ -146,6 +151,29 @@ export function duplicateRole(team: Team, id: string): Team {
   return createRole(team, { ...role, name, kind: role.kind === "plan" ? "work" : role.kind, tool: role.tool });
 }
 
+export function launchTeamRefusal(dataDir: string, contract: Contract, kind: "work" | "review"): string | undefined {
+  const agent: AgentRef | undefined = kind === "work" ? contract.agent : contract.reviewer;
+  if (!agent) return;
+  const rights = kind === "work" ? contract.rights : [];
+  let roles: TeamRole[];
+  try {
+    roles = parseRoles(fs.readFileSync(path.join(dataDir, "equipe.json"), "utf8"));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") return teamUnreadable(agent.name, rights);
+    if (agent.teamRoleId === undefined) return;
+    roles = defaults([]).roles;
+  }
+  const role = agent.teamRoleId === undefined
+    ? roles.find((item) => key(item.name) === key(agent.name))
+    : roles.find((item) => item.id === agent.teamRoleId);
+  if (agent.teamRoleId !== undefined && (!role || role.name !== agent.name || role.kind !== kind)) {
+    return teamRoleChanged(agent.name, rights);
+  }
+  if (!role) return;
+  const missing = rights.find((right) => !role.rights.includes(right));
+  if (missing) return teamRightMissing(agent.name, missing);
+}
+
 export function assign(team: Team, contract: Contract, roleId: string): Contract {
   const role = getRole(team, roleId);
   if (role.kind === "plan") throw refuse("Atlas propose des plans et ne peut pas prendre de tâche.");
@@ -155,9 +183,9 @@ export function assign(team: Team, contract: Contract, roleId: string): Contract
   if (other && key(other.name) === key(role.name)) throw refuse("Le vérificateur doit être différent de l’agent.");
   if (role.kind === "work") {
     const missing = contract.rights.find((right) => !role.rights.includes(right));
-    if (missing) throw refuse("Le rôle « " + role.name + " » n’a pas le droit « " + missing + " » demandé par le contrat.");
+    if (missing) throw refuse(teamRightMissing(role.name, missing) + ".");
   }
-  const agent: AgentRef = { name: role.name, tool, ...(role.model ? { model: role.model } : {}) };
+  const agent: AgentRef = { name: role.name, tool, teamRoleId: role.id, ...(role.model ? { model: role.model } : {}) };
   const proposal = structuredClone(contract);
   if (role.kind === "review") proposal.reviewer = agent;
   else proposal.agent = agent;

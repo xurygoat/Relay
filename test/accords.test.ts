@@ -14,7 +14,7 @@ async function projet(t: TestContext) {
   const base = fs.mkdtempSync(path.join(parent, "essai accords "));
   const dir = path.join(base, "projet");
   fs.mkdirSync(dir);
-  const agent = new SimulatedAdapter(() => ({ steps: [] }));
+  const agent = Object.assign(new SimulatedAdapter(() => ({ steps: [] })), { models: async () => [{ model: "choisi" }] as any });
   const app = new App(path.join(base, "relay"), { claude: agent, codex: agent });
   t.after(async () => {
     await app.close();
@@ -33,7 +33,7 @@ test("réaffecter une tâche conserve le contrat accepté", async (t) => {
   await app.act(id, "teamAssign", { task, id: "vega" });
   const current = e.state.tasks[task]!;
   const accepted = current.contracts[current.acceptedVersion - 1]!;
-  assert.deepEqual(accepted, { ...contract(), reviewer: { name: "Vega", tool: "codex" } });
+  assert.deepEqual(accepted, { ...contract(), reviewer: { name: "Vega", tool: "codex", teamRoleId: "vega" } });
 });
 
 test("réaffecter un brouillon reprend sa dernière version et attend l’accord", async (t) => {
@@ -76,7 +76,7 @@ test("un plan sans mention utilise le nom et l’outil configurés pour le rôle
   await app.act(id, "teamUpdate", { id: "nova", role: { ...nova, rights: ["write", "test"], model: "choisi" } });
   e["receivePlan"](run, { taches: [{ ...plan.taches[0], risquee: true }] });
   const draft = e.state.tasks.T1!.contracts[0]!;
-  assert.deepEqual(draft.agent, { name: "Aurore", tool: "codex", model: "choisi" });
+  assert.deepEqual(draft.agent, { name: "Aurore", tool: "codex", model: "choisi", teamRoleId: "nova" });
   assert.deepEqual(draft.rights, ["write"]);
   assert.equal(draft.reviewer?.tool, "claude");
   await app.act(id, "editPlanTask", { plan: e.state.plans[0]!.id, task: "T1", change: { risky: false } });

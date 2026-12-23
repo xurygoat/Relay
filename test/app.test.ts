@@ -161,7 +161,7 @@ test("une tâche simulée ne consulte jamais un vrai outil, même si X change d'
   // À l'inverse, un vrai agent n'a ni collègue ni arbitre simulé.
   app.setTool("simulation", "sonnet");
   const own = (app as any).colleagues(id, { ...e.state.tasks.T1!.contracts[0]!, agent: { name: "Nova", tool: "codex" }, reviewer: undefined }, { name: "Nova", tool: "codex" });
-  assert.deepEqual([own.helpers, own.successors, (app as any).arbiter({ name: "Nova", tool: "codex" })], [[], [], undefined]);
+  assert.deepEqual([own.helpers, own.successors, (app as any).arbiter(id, { name: "Nova", tool: "codex" })], [[], [], undefined]);
   await app.close();
 });
 

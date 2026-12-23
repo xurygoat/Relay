@@ -23,8 +23,8 @@ Double-clique sur `relay.cmd`. Il faut Node 22.18 ou plus récent. La fenêtre n
 | Fichiers | Lecture et recherche dans le projet. Les secrets restent cachés |
 | Journal | Tout ce qui s'est passé, et pourquoi |
 | Mémoire | Décisions et faits donnés à chaque agent. Un agent peut proposer, toi seul acceptes |
-| Équipe | Les rôles, leur mission et leur outil |
-| Mesures | Lancements, tokens, quotas et mémoire du PC, sans conversion entre eux |
+| Équipe | Les rôles, leur mission, leur outil et leur modèle |
+| Mesures | Lancements d'Atlas et des agents, tokens, quotas et mémoire du PC, sans conversion entre eux |
 | Terminal | Ton terminal, dans ton vrai projet. Aucun agent n'y a accès |
 
 Écris `@Nova` au début d'un message pour confier le travail à un rôle, et **Joindre** pour donner un fichier texte du projet. Un fichier qui semble contenir un secret est refusé. Atlas peut aussi proposer une action de Relay, comme lancer ou valider : rien ne se fait avant ton clic sur **Confirmer**. En pause ou au plafond, Relay comprend encore seul quelques phrases, comme « reprends ». Le bouton **…** d'un projet permet de le renommer, de l'archiver ou d'indiquer son nouveau dossier.

@@ -5,6 +5,7 @@ import { randomUUID } from "node:crypto";
 import { createInterface } from "node:readline";
 import type { LaunchContext } from "./adapter.ts";
 import { PROFILE } from "./codex.ts";
+import { modelDeadline, modelPages } from "./codex-models.ts";
 import { isWrite, prepare, read, ToolError, toolsFor, TOOL_RULES } from "./codex-tools.ts";
 import { isTalk, lateResult } from "./exchange.ts";
 import { lastJson, systemPrompt, userPrompt } from "./prompts.ts";
@@ -194,6 +195,15 @@ async function run(m: Start) {
   const { account, requiresOpenaiAuth } = await need("account/read", { refreshToken: false });
   if (requiresOpenaiAuth && !account) throw new Error("Codex n'est pas connecté. Ouvre un terminal et lance « codex login ».");
   if (account?.type === "apiKey") throw new Error("Codex est connecté avec une clé API, qui serait facturée. Connecte-le avec ton compte ChatGPT.");
+  const model = m.agent.model;
+  if (model) {
+    const models = await modelDeadline(modelPages(need)).catch(() => {
+      throw new Error("Liste des modèles Codex non disponible. Choisis le modèle par défaut pour continuer.");
+    });
+    if (!models.some((item) => item.model === model)) {
+      throw new Error(`Le modèle Codex « ${model} » n'est plus disponible. Choisis un autre modèle ou le modèle par défaut.`);
+    }
+  }
   if (account) {
     const full = (await limits()).find((w) => w.usedPercent >= 100);
     if (full) throw new Error(`Le quota Codex (${full.name}) est épuisé jusqu'au ${new Date(full.resetsAt).toLocaleString("fr-CA", { dateStyle: "long", timeStyle: "short" })}.`);
@@ -204,14 +214,17 @@ async function run(m: Start) {
   const common = {
     cwd: m.workspace, permissions: PROFILE, approvalPolicy: "never", approvalsReviewer: "user",
     developerInstructions: `${systemPrompt(m)}\n${TOOL_RULES}`, config: { mcp_servers: mcp },
-    ...(m.agent.model ? { model: m.agent.model } : {}),
+    ...(model ? { model } : {}),
   };
   let opened = m.session ? (await ask("thread/resume", { ...common, threadId: m.session, excludeTurns: true })).result : undefined;
-  // Pas de session, ou elle n'existe plus : repartir avec le contexte de Relay.
-  opened ??= await need("thread/start", { ...common, environments: [], dynamicTools: toolsFor(m) });
+  // Une session peut être ancienne ou avoir été ouverte avec un autre modèle.
+  if (!opened || (model && opened.model !== model)) {
+    opened = await need("thread/start", { ...common, environments: [], dynamicTools: toolsFor(m) });
+  }
   if (opened.activePermissionProfile?.id !== PROFILE || opened.sandbox?.type !== "readOnly" || opened.sandbox.networkAccess !== false || opened.approvalPolicy !== "never") {
     throw new Error("Codex n'a pas activé la protection demandée. Relay ne le lance pas.");
   }
+  if (model && opened.model !== model) throw new Error(`Codex n'a pas ouvert la conversation avec le modèle « ${model} ».`);
   thread = opened.thread.id;
   send({ t: "session", session: thread });
 

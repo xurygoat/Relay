@@ -40,6 +40,7 @@ export const TEXTS = {
   engine_paused: "Relay est en pause",
   manual_launch: "En mode manuel, tu acceptes chaque lancement",
   cap: "Plafond local atteint : aucun nouveau lancement",
+  team_rights: "Les droits du rôle ont changé",
   no_adapter: "Outil inconnu",
   checking: "Les tests du projet tournent : attends la fin ou arrête-les",
   protection: "La protection demandée n'a pas pu être vérifiée",
@@ -87,4 +88,12 @@ export const TEXTS = {
   no_undo: "Impossible d'annuler : ces fichiers ont encore changé depuis",
   skipped_dir: "Ce dossier technique n'est pas suivi par Relay",
 } as const;
+export const teamRightMissing = (name: string, right: string) =>
+  "Le rôle « " + name + " » n’a pas le droit « " + right + " » demandé par le contrat";
+const requiredRights = (rights: readonly string[]) => rights.length ? " : droits requis « " + rights.join(" », « ") + " »" : "";
+export const teamRoleChanged = (name: string, rights: readonly string[]) =>
+  "Le rôle « " + name + " » a été supprimé ou renommé" + requiredRights(rights);
+export const teamUnreadable = (name: string, rights: readonly string[]) =>
+  "L’équipe est illisible pour le rôle « " + name + " »" + requiredRights(rights);
+
 export type TextCode = keyof typeof TEXTS;

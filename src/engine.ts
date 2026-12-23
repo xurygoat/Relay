@@ -29,6 +29,7 @@ import { assignDefaultRole, BAD_PLAN, editPlan, toContracts, withoutTask, type P
 import { filesForTask, withAttachments } from "./attachments.ts";
 import { capNotice } from "./cap-notice.ts";
 import { briefing, problems } from "./briefing.ts";
+import { launchTeamRefusal } from "./team.ts";
 import { heldBy, nextLaunches, report, situation, type Launch } from "./follow.ts";
 import { lastJson } from "./prompts.ts";
 import { readCall, readOpinion, readRuling, noteText, replyBriefing, REPLY_MS, ROUNDS, TALK, toAgent, type Colleagues, type ReplyAs } from "./exchange.ts";
@@ -428,23 +429,25 @@ export class Engine {
 
   // --- Lancement ------------------------------------------------------------
 
-  async launch(actor: Actor, taskId: string, role: "work" | "review" = "work"): Promise<string> {
+  async launch(actor: Actor, taskId: string, role: "work" | "review" = "work", retry?: true): Promise<string> {
     const t = this.task(taskId);
     const refusal = this.launchRefusal(actor, t, role);
     if (refusal) throw this.refuseLaunch(actor, t, refusal);
     this.launching.add(taskId);
     try {
       const contract = this.contract(t);
+      const version = t.acceptedVersion;
       const agent = role === "work" ? contract.agent : contract.reviewer!;
       const adapter = this.opt.adapters[agent.tool]!;
       const dir = this.workspace(taskId);
       prepareWorkspace(this.opt.projectDir, dir, this.baseFile(taskId));
       let safe = { ok: false, detail: "L'essai de protection n'a pas pu finir" };
       try { safe = await adapter.probeProtection(dir); } catch { /* un essai raté ne protège pas */ }
-      if (contract.protection === "isolated" && safe.ok !== true) throw this.refuseLaunch(actor, t, "protection", safe.detail);
       // L'essai a pris du temps : tout revérifier avant de lancer.
       const late = this.closing ? "engine_paused" : this.launchRefusal(actor, t, role, true);
       if (late) throw this.refuseLaunch(actor, t, late);
+      if (version !== t.acceptedVersion) throw this.refuseLaunch(actor, t, "not_accepted");
+      if (contract.protection === "isolated" && safe.ok !== true) throw this.refuseLaunch(actor, t, "protection", safe.detail);
       const past = Object.values(this.state.runs).filter((r) => r.taskId === taskId && r.role === role);
       // Reprendre la conversation seulement après une coupure. Une correction repart avec une consigne courte.
       const resume = role === "work" && ["paused", "interrupted"].includes(t.state) && past.at(-1)?.agent.tool === agent.tool && past.at(-1)?.agent.name === agent.name;
@@ -477,7 +480,7 @@ export class Engine {
       const known = this.notes(agent.name);
       if (known) ctx.briefing += `\n\n${known}`;
       ctx.briefing = withAttachments(ctx.briefing, dir, filesForTask(this.events, taskId), this.opt.projectDir);
-      return this.start(actor, ctx, adapter, t.acceptedVersion, safe);
+      return this.start(actor, ctx, adapter, t.acceptedVersion, safe, undefined, retry);
     } finally {
       this.launching.delete(taskId);
     }
@@ -491,11 +494,14 @@ export class Engine {
     // Un agent attend pendant que son collègue répond : à deux, ils comptent pour un.
     while ([...this.live.keys()].filter((id) => this.state.runs[id]?.role !== "reply").length < MAX_PARALLEL) {
       // Recalculé après chaque lancement : une tâche partie peut en retenir une autre.
-      const next: Launch | undefined = nextLaunches(this.state, this.followed()).find((n) => !tried.has(n.taskId));
+      const next: Launch | undefined = nextLaunches(this.state, this.followed()).find((n) => {
+        const t = this.task(n.taskId);
+        return !tried.has(n.taskId) && (t.lastRefusal !== "team_rights" || !this.teamRefusal(t, n.role));
+      });
       if (!next) break;
       tried.add(next.taskId);
       try {
-        started.push(await this.launch(ATLAS, next.taskId, next.role));
+        started.push(await this.launch(ATLAS, next.taskId, next.role, next.retry));
       } catch (e) {
         if (!(e instanceof Refused)) throw e;
       }
@@ -507,7 +513,23 @@ export class Engine {
   reportPlans() {
     if (this.closing) return;
     for (const p of this.state.plans) {
-      const r = report(this.state, p, this.followed());
+      // Le bilan voit les refus de lancement comme des blocages tant que les droits manquent.
+      const live = this.followed();
+      const tasks = { ...this.state.tasks };
+      let teamBlocked = false;
+      for (const id of p.taskIds) {
+        const t = tasks[id]!;
+        if (t.lastRefusal !== "team_rights" || t.activeRun || (!LAUNCHABLE.includes(t.state) && t.state !== "to_verify")) continue;
+        const reason = this.teamRefusal(t, t.state === "to_verify" ? "review" : "work");
+        if (!reason) continue;
+        tasks[id] = { ...t, state: "blocked", reason };
+        teamBlocked = true;
+      }
+      // Un refus peut arrêter le plan avant même la première exécution.
+      const r = teamBlocked && !p.report?.complete
+        ? report({ ...this.state, tasks }, { ...p, report: { runs: -1, text: "", complete: false } }, live)
+        : report(this.state, p, live);
+      if (teamBlocked && r?.text === p.report?.text && r?.runs === p.report?.runs) continue;
       if (r) this.record("atlas.report", ATLAS, { planId: p.id, ...r });
     }
   }
@@ -526,7 +548,11 @@ export class Engine {
     return run && { run, detail: String(end?.data.detail ?? "") };
   }
 
-  private launchRefusal(actor: Actor, t: Task, role: "work" | "review", mine = false): TextCode | null {
+  private teamRefusal(t: Task, role: "work" | "review") {
+    return launchTeamRefusal(this.opt.dataDir, this.contract(t), role);
+  }
+
+  private launchRefusal(actor: Actor, t: Task, role: "work" | "review", mine = false): TextCode | Refused | null {
     if (actor.kind === "agent") return "user_only";
     if (this.state.paused) return "engine_paused";
     if (actor.kind !== "user" && this.state.mode === "manual") return "manual_launch";
@@ -539,13 +565,15 @@ export class Engine {
     const c = this.contract(t);
     if (c.dependencies.some((d) => this.state.tasks[d]?.state !== "validated")) return "deps";
     if (role === "work" && heldBy(this.state, t, this.launching)) return "overlap";
+    const reason = this.teamRefusal(t, role);
+    if (reason) return new Refused("team_rights", reason);
     if (!Object.hasOwn(this.opt.adapters, (role === "work" ? c.agent : c.reviewer!).tool)) return "no_adapter";
     const u = this.usage();
     if (u.launches >= this.state.cap.launches || u.workMs >= this.state.cap.workMs) return "cap";
     return null;
   }
 
-  private start(actor: Actor, ctx: LaunchContext, adapter: Adapter, contractVersion: number, safe: { ok: boolean; detail: string }, exchangeId?: string): string {
+  private start(actor: Actor, ctx: LaunchContext, adapter: Adapter, contractVersion: number, safe: { ok: boolean; detail: string }, exchangeId?: string, retry?: true): string {
     // Le journal masque les secrets : l'agent ne doit pas recevoir plus que ce que X peut relire.
     ctx = { ...redact(ctx), workspace: ctx.workspace };
     const { taskId, role, agent, workspace: dir } = ctx;
@@ -555,7 +583,7 @@ export class Engine {
     fs.writeFileSync(this.runFile(runId), JSON.stringify(snapshot(dir)), { flush: true });
 
     this.record("run.starting", actor,
-      { runId, taskId, role, agent, contractVersion, protectionVerified: safe.ok, ...(safe.detail ? { protectionDetail: safe.detail.slice(0, 500) } : {}), ...(exchangeId ? { exchangeId } : {}) },
+      { runId, taskId, role, agent, contractVersion, protectionVerified: safe.ok, ...(safe.detail ? { protectionDetail: safe.detail.slice(0, 500) } : {}), ...(exchangeId ? { exchangeId } : {}), ...(retry ? { retry } : {}) },
       role === "work" ? { taskId, to: "running", reason: TEXTS.launched } : undefined);
 
     const born = Date.now();
@@ -1063,8 +1091,10 @@ export class Engine {
     const live = runId ? this.live.get(runId) : undefined;
     if (!runId || !live) throw this.refuse("bad_state");
     live.stopping = true;
-    if (opts.force) void this.halt(live);
-    else this.stopIfSafe(runId, live);
+    if (opts.force) {
+      live.result = { outcome: "stopped", detail: "" };
+      void this.halt(live);
+    } else this.stopIfSafe(runId, live);
     await live.finished;
   }
 
@@ -1643,11 +1673,13 @@ export class Engine {
     if (taskId && c.dependencies.some(reaches)) throw this.refuse("cycle");
   }
 
-  private refuseLaunch(actor: Actor, t: Task, code: TextCode, detail = "") {
-    const reason = TEXTS[code] + (detail ? ` : ${detail.slice(0, 500)}` : "");
+  private refuseLaunch(actor: Actor, t: Task, refusal: TextCode | Refused, detail = "") {
+    const error = typeof refusal === "string" ? new Refused(refusal, TEXTS[refusal] + (detail ? " : " + detail.slice(0, 500) : "")) : refusal;
+    const { code, message: reason } = error;
     // Le mode automatique réessaie souvent : ne noter que les nouveaux refus.
-    if (t.lastRefusal !== code) this.record("launch.refused", actor, { taskId: t.id, code, reason });
-    return new Refused(code, reason);
+    const previous = t.lastRefusal === code && this.events.findLast((e) => e.type === "launch.refused" && e.data.taskId === t.id);
+    if (!previous || previous.data.reason !== reason) this.record("launch.refused", actor, { taskId: t.id, code, reason });
+    return error;
   }
 
   private refuse(code: TextCode) { return new Refused(code, TEXTS[code]); }

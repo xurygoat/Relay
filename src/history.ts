@@ -73,6 +73,7 @@ const descriptions: Record<string, Description> = {
   "run.starting": ["lancements", "Lancement engagé", (d) => detail({
     Agent: d.agent?.name, Outil: d.agent?.tool, Rôle: d.role === "work" ? "travail" : d.role === "review" ? "vérification" : d.role === "plan" ? "planification" : d.role === "reply" ? "réponse à un agent" : d.role,
     "Version du contrat": d.contractVersion || undefined, "Isolation vérifiée": d.protectionVerified, "Limite de la protection": d.protectionDetail,
+    Motif: d.retry === true ? "Nouvel essai automatique" : undefined,
   })],
   "run.spawned": ["lancements", "Processus lancé", (d) => detail({ PID: d.pid })],
   "run.ended": ["lancements", "Exécution terminée", (d) => detail({

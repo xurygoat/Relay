@@ -4,7 +4,7 @@ import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { performance } from "node:perf_hooks";
 import { createInterface } from "node:readline";
 import { helperCommand } from "./aide.ts";
-import type { Role, State, Tokens } from "./types.ts";
+import type { Role, Run, State, Tokens } from "./types.ts";
 
 const tokenKeys = ["input", "output", "cacheRead", "cacheWrite"] as const;
 const isMeasure = (value: unknown): value is number =>
@@ -38,6 +38,13 @@ function workTotal(values: { workMs?: number; minimum: boolean }[]) {
   };
 }
 
+function tokenTotals(reports: (Tokens | undefined)[]) {
+  return tokenKeys.map((key) => {
+    const known = reports.map((report) => report?.[key]).filter(isMeasure);
+    return { key, value: known.length ? known.reduce((a, b) => a + b, 0) : null, reports: known.length };
+  });
+}
+
 export function measures(state: State, now: Date, live: LiveMeasures = {}) {
   const at = now.toISOString();
   const day = new Date(now);
@@ -46,28 +53,56 @@ export function measures(state: State, now: Date, live: LiveMeasures = {}) {
   const tasks: typeof atlas = [];
   const byTool = new Map<string, Map<Role, (Tokens | undefined)[]>>();
   const tools = new Set([...Object.keys(state.quotas), ...Object.values(state.runs).map((run) => run.agent.tool)]);
-
-  for (const run of Object.values(state.runs)) {
-    const start = Date.parse(run.startedAt);
-    if (!(start >= day.getTime() && start <= now.getTime())) continue;
-    const group = run.role === "plan" ? atlas : tasks;
-    group.push({
-      workMs: run.ended ? run.ended.workMs : live.workMsByRun?.get(run.id),
-      minimum: run.ended?.workMsIsMinimum ?? false,
+  const projectRuns = Object.values(state.runs).filter((run) => Date.parse(run.startedAt) <= now.getTime());
+  const dayRuns = projectRuns.filter((run) => Date.parse(run.startedAt) >= day.getTime());
+  const report = (run: Run) => Object.hasOwn(state.tokens, run.id) ? state.tokens[run.id] : undefined;
+  const work = (run: Run) => ({
+    workMs: run.ended ? run.ended.workMs : live.workMsByRun?.get(run.id),
+    minimum: run.ended?.workMsIsMinimum ?? false,
+  });
+  const summarize = (runs: Run[]) => ({
+    ...workTotal(runs.map(work)),
+    categories: tokenTotals(runs.map(report)),
+  });
+  const split = (runs: Run[]) => ({
+    atlas: summarize(runs.filter((run) => run.role === "plan")),
+    tasks: summarize(runs.filter((run) => run.role !== "plan")),
+  });
+  const breakdown = (runs: Run[]) => {
+    const grouped = new Map<string, Run[]>();
+    for (const run of runs) {
+      let group = grouped.get(run.agent.tool);
+      if (!group) grouped.set(run.agent.tool, group = []);
+      group.push(run);
+    }
+    return [...grouped].map(([tool, group]) => {
+      const models = new Map<string | null, Run[]>();
+      for (const run of group) {
+        const model = run.agent.model || null;
+        let modelRuns = models.get(model);
+        if (!modelRuns) models.set(model, modelRuns = []);
+        modelRuns.push(run);
+      }
+      return {
+        tool, ...split(group),
+        models: [...models].map(([model, modelRuns]) => ({ model, ...split(modelRuns) })),
+      };
     });
+  };
+
+  for (const run of dayRuns) {
+    const group = run.role === "plan" ? atlas : tasks;
+    group.push(work(run));
     let roles = byTool.get(run.agent.tool);
     if (!roles) byTool.set(run.agent.tool, roles = new Map());
     let reports = roles.get(run.role);
     if (!reports) roles.set(run.role, reports = []);
-    reports.push(Object.hasOwn(state.tokens, run.id) ? state.tokens[run.id] : undefined);
+    reports.push(report(run));
   }
 
   const tokens = [...byTool].flatMap(([tool, roles]) => [...roles].map(([role, reports]) => ({
     tool, role, launches: reports.length,
-    categories: tokenKeys.map((key) => {
-      const known = reports.map((report) => report?.[key]).filter(isMeasure);
-      return { key, value: known.length ? known.reduce((a, b) => a + b, 0) : null, reports: known.length };
-    }),
+    categories: tokenTotals(reports),
   })));
   const quotas = [...tools].map((tool) => {
     const quota = Object.hasOwn(state.quotas, tool) ? state.quotas[tool] : undefined;
@@ -89,6 +124,12 @@ export function measures(state: State, now: Date, live: LiveMeasures = {}) {
   const usage = workTotal([...tasks, ...atlas]);
   return {
     at, dayStartedAt: day.toISOString(), usage, tasks: workTotal(tasks), atlas: workTotal(atlas),
+    dayByTool: breakdown(dayRuns),
+    project: {
+      atlas: workTotal(projectRuns.filter((run) => run.role === "plan").map(work)),
+      tasks: workTotal(projectRuns.filter((run) => run.role !== "plan").map(work)),
+      byTool: breakdown(projectRuns),
+    },
     cap: { ...state.cap, ...capStatus(usage, state.cap) },
     tokens, money: null, quotas, computer: live.computer ?? null,
   };

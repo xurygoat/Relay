@@ -3,6 +3,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { test } from "node:test";
 import { assign, createRole, duplicateRole, missionText, readTeam, removeRole, saveTeam, updateRole } from "../src/team.ts";
+import { ATLAS, Engine, USER } from "../src/engine.ts";
 import type { Contract } from "../src/types.ts";
 
 const tools = [{ tool: "claude", label: "Claude Code", model: "sonnet" }, { tool: "codex", label: "Codex" }];
@@ -63,7 +64,7 @@ test("une affectation propose un contrat avec les mêmes droits et refuse un out
   const team = createRole(readTeam(dir, tools), input);
   const id = team.roles.at(-1)!.id;
   const proposal = assign(team, contract, id);
-  assert.deepEqual(proposal, { ...contract, agent: { name: "Éloïse", tool: "codex", model: "gpt-5" } });
+  assert.deepEqual(proposal, { ...contract, agent: { name: "Éloïse", tool: "codex", model: "gpt-5", teamRoleId: id } });
   assert.equal(contract.agent.name, "Nova");
   assert.notEqual(proposal.rights, contract.rights);
   assert.throws(() => assign(team, { ...contract, rights: ["test"] }, id), /n’a pas le droit/);
@@ -148,7 +149,11 @@ test("la vue affiche une mission hostile et un outil disparu comme du texte", as
     readonly tag: string;
     constructor(tag: string) { this.tag = tag; }
     set innerHTML(_value: string) { assert.fail("La vue a tenté d’insérer du HTML."); }
-    append(node: Element) { this.children.push(node); }
+    parentElement?: Element;
+    append(...nodes: Element[]) {
+      for (const node of nodes) node.parentElement = this;
+      this.children.push(...nodes);
+    }
     replaceChildren() { this.children = []; }
     setAttribute() {}
     addEventListener() {}
@@ -174,3 +179,72 @@ test("la vue affiche une mission hostile et un outil disparu comme du texte", as
   assert.ok(nodes.some((node) => node.textContent === "Outil non installé ou indisponible"));
   assert.ok(nodes.every((node) => node.tag !== "img"));
 });
+
+for (const change of ["retiré", "supprimé", "renommé", "ancien"] as const) {
+  test("contrôle des droits au lancement : " + change, async (t) => {
+    const dir = dossier(t);
+    const projectDir = path.join(dir, "projet");
+    const dataDir = path.join(dir, "données");
+    fs.mkdirSync(projectDir);
+    let afterProbe = () => {};
+    let probes = 0;
+    const allowed = new Error("L’adaptateur a atteint le lancement.");
+    const opt = {
+      projectDir, dataDir,
+      adapters: { codex: {
+        async probeProtection() { probes++; afterProbe(); return { ok: true, detail: "" }; },
+        command() { throw allowed; },
+        extra() { return {}; },
+      } },
+    };
+    let e = await Engine.open(opt);
+    try {
+      const team = createRole(readTeam(dataDir, tools), input);
+      const id = team.roles.at(-1)!.id;
+      const c: Contract = { ...contract, criteria: ["Le site est à jour."], proofs: [{ kind: "manual", description: "Relire le site" }], reviewer: { name: "Vega", tool: "claude" } };
+      if (change === "ancien") {
+        const task = e.createTask(USER, { ...c, agent: { name: "Ancien agent", tool: "codex" } });
+        e.acceptContract(USER, task, 1);
+        await assert.rejects(e.launch(USER, task), (error) => error === allowed);
+        assert.equal(fs.existsSync(path.join(dataDir, "equipe.json")), false);
+        return;
+      }
+      saveTeam(dataDir, team);
+      const assigned = assign(team, c, id);
+      e["record"]("plan.proposed", ATLAS, {
+        planId: "plan-test", request: c.objective, summary: c.objective,
+        tasks: [{ taskId: "T1", contract: assigned }], reason: "Contrat à accepter",
+      });
+      e.acceptPlan(USER, "plan-test");
+      const changed = change === "supprimé" ? removeRole(team, id)
+        : updateRole(team, id, change === "retiré" ? { ...input, rights: [] } : { ...input, name: "Éléonore" });
+      if (change === "retiré") {
+        afterProbe = () => saveTeam(dataDir, changed);
+      } else {
+        saveTeam(dataDir, changed);
+        await e.close();
+        e = await Engine.open(opt);
+      }
+      await assert.rejects(e.launch(USER, "T1"), { code: "team_rights", message: /Éloïse.*write/ });
+      await assert.rejects(e.launch(USER, "T1"), { code: "team_rights", message: /Éloïse.*write/ });
+      assert.equal(probes, change === "retiré" ? 1 : 0);
+      e.setMode(USER, "auto");
+      assert.deepEqual(await e.runReady(), []);
+      assert.deepEqual(await e.runReady(), []);
+      const refusals = e.events.filter((event) => event.type === "launch.refused");
+      assert.equal(refusals.length, 1);
+      assert.match(refusals[0]!.data.reason, /Éloïse.*write/);
+      e.reportPlans();
+      e.reportPlans();
+      const reports = e.events.filter((event) => event.type === "atlas.report");
+      assert.equal(reports.length, 1);
+      assert.match(reports[0]!.data.text, /Éloïse.*write/);
+      afterProbe = () => {};
+      saveTeam(dataDir, team);
+      await assert.rejects(e.runReady(), (error) => error === allowed);
+      assert.equal(probes, change === "retiré" ? 2 : 1);
+    } finally {
+      await e.close();
+    }
+  });
+}

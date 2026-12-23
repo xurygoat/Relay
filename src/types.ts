@@ -14,7 +14,7 @@ export type Level = "small" | "normal" | "risky";
 export type Protection = "standard" | "isolated";
 
 export interface Actor { kind: "user" | "atlas" | "agent" | "engine"; name: string }
-export interface AgentRef { name: string; tool: string; model?: string }
+export interface AgentRef { name: string; tool: string; model?: string; teamRoleId?: string }
 
 /** Donnés par l'outil, dans ses propres catégories. */
 export interface Tokens { input: number; output: number; cacheRead: number; cacheWrite: number }

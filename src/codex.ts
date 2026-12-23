@@ -6,6 +6,7 @@ import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import type { Adapter } from "./adapter.ts";
 import { cleanEnv } from "./process.ts";
+import { readCodexModels, type CodexModel } from "./codex-models.ts";
 
 /** Réservée aux exemples par l'organisme qui gère les noms d'Internet : stable, et sans compte. */
 export const PROBE_ADDRESS = "example.com:443";
@@ -26,6 +27,7 @@ export class CodexAdapter implements Adapter {
   private args: string[];
   /** Adresse contactée pour vérifier qu'Internet est bloqué. X la choisit dans les réglages. */
   internet = PROBE_ADDRESS;
+  private catalogue?: Promise<CodexModel[] | null>;
   /** « args » sert aux tests, pour viser un faux modèle. */
   constructor(exe: string, env: Record<string, string> = {}, args: string[] = []) {
     this.exe = exe;
@@ -34,6 +36,13 @@ export class CodexAdapter implements Adapter {
   }
   command() { return { file: process.execPath, args: [fileURLToPath(new URL("./codex-agent.ts", import.meta.url))] }; }
   extra() { return { exe: this.exe, args: [...settings(this.exe), ...this.args] }; }
+  models() {
+    return this.catalogue ??= readCodexModels(this.exe, this.extra().args, { ...cleanEnv(), ...this.env }).then((m) => {
+      // Pas de réponse, ou Codex pas encore connecté : redemander plus tard, sans insister.
+      if (!m) setTimeout(() => { delete this.catalogue; }, 60_000).unref();
+      return m;
+    });
+  }
   async probeProtection(workspace: string) {
     return probe(this.exe, [...settings(this.exe), ...this.args], { ...cleanEnv(), ...this.env }, path.dirname(workspace), this.internet);
   }

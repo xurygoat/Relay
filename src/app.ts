@@ -22,6 +22,7 @@ import { Terminals } from "./terminal.ts";
 import type { SaisieMemoire } from "./memory.ts";
 import { confirm, confirmation, parseIntent, simplePhrase, toCall, type CommandView, type Confirmation } from "./commands.ts";
 import { CodexAdapter, PROBE_ADDRESS, isAddress } from "./codex.ts";
+import type { CodexModel } from "./codex-models.ts";
 import { attach, parseMessage } from "./mentions.ts";
 import { archiveProject, createProject, projectStatus, relocateProject, renameProject, restoreProject, type ProjectEntry } from "./projects.ts";
 import { randomUUID } from "node:crypto";
@@ -176,7 +177,7 @@ export class App {
         onIntent: (raw) => void this.propose(id, raw),
         assign: (name, c) => { const team = this.team(id), r = team.roles.find((x) => x.name === name && x.kind === "work"); return r ? assign(team, c, r.id) : c; },
         colleagues: (c, agent) => this.colleagues(id, c, agent),
-        arbiter: (agent) => this.arbiter(agent),
+        arbiter: (agent) => this.arbiter(id, agent),
         mission: (name) => { const r = this.team(id).roles.find((x) => x.name === name); return r && missionText(r); },
         onEvent: (ev) => { this.notify({ t: "change", project: id }); this.after(id, ev); },
         onChecks: () => void this.tick(id),
@@ -206,8 +207,9 @@ export class App {
     }
   }
 
-  private agent(): AgentRef {
-    return { name: ATLAS.name, tool: this.config.tool, ...(this.config.tool === "claude" ? { model: this.config.model } : {}) };
+  private agent(id: string): AgentRef {
+    const atlas = this.team(id).roles.find((r) => r.id === "atlas")!;
+    return { name: ATLAS.name, tool: this.config.tool, ...(atlas.model ? { model: atlas.model } : {}) };
   }
 
   /** Les vrais outils installés. La simulation reste seule quand X la choisit. */
@@ -312,8 +314,42 @@ export class App {
   private team(id: string): Team {
     const tools = this.tools(), first = tools.filter((t) => t.tool === this.config.tool);
     const team = readTeam(this.dataDir(id), [...first, ...tools.filter((t) => t.tool !== this.config.tool)]);
-    const { tool, model } = this.agent();
-    return { ...team, roles: team.roles.map((r) => { if (r.id !== "atlas") return r; const { model: _old, ...rest } = r; return { ...rest, tool, ...(model ? { model } : {}) }; }) };
+    const { tool, model } = this.config;
+    return { ...team, roles: team.roles.map((r) => {
+      if (r.id !== "atlas") return r;
+      const { model: saved, ...rest } = r;
+      const chosen = tool === "claude" ? model : tool === "codex" && r.tool === tool ? saved : undefined;
+      return { ...rest, tool, ...(chosen ? { model: chosen } : {}) };
+    }) };
+  }
+
+  private shownModels: CodexModel[] | null = null;
+  private codexModels() {
+    return this.disconnected.has("codex") ? null : this.adapters.codex?.models?.() ?? null;
+  }
+
+  /** La page n'attend jamais Codex : elle se met à jour quand la liste arrive. */
+  private modelsNow(id: string) {
+    const asked = this.codexModels();
+    if (!asked) return null;
+    void asked.then((m) => {
+      if (m === this.shownModels) return;
+      this.shownModels = m;
+      this.notify({ t: "change", project: id });
+    });
+    return this.shownModels;
+  }
+
+  private async checkRoleModel(input: unknown) {
+    const role = input as { tool?: unknown; model?: unknown } | null;
+    if (role?.tool !== "codex" || typeof role.model !== "string" || !role.model.trim()) return;
+    const model = role.model.trim();
+    const models = await this.codexModels();
+    if (!models?.some((m) => m.model === model)) {
+      throw new Refused("team", models
+        ? `Le modèle Codex « ${model} » est indisponible. Choisis un autre modèle ou le modèle par défaut.`
+        : "Liste des modèles Codex non disponible. Choisis le modèle par défaut.");
+    }
   }
 
   /** Une simulation ne parle qu'à des agents simulés, et un vrai agent qu'à de vrais agents : aucun quota ne part par surprise. */
@@ -322,9 +358,9 @@ export class App {
   }
 
   /** Sans arbitre du même genre que l'agent, X tranche. */
-  private arbiter(agent: AgentRef): AgentRef | undefined {
+  private arbiter(id: string, agent: AgentRef): AgentRef | undefined {
     if (agent.tool === "simulation") return { name: ATLAS.name, tool: "simulation" };
-    return this.config.tool === "simulation" ? undefined : this.agent();
+    return this.config.tool === "simulation" ? undefined : this.agent(id);
   }
 
   /** Collègues d'un agent : les autres rôles dont l'outil est prêt. Atlas ne fait que trancher. */
@@ -341,7 +377,13 @@ export class App {
       try { return [{ name: r.name, contract: assign(team, c, r.id) }]; } catch { return []; }
     });
     // Le même rôle peut aussi continuer avec un autre outil.
-    for (const t of team.tools) if (t.tool !== c.agent.tool) successors.push({ name: `${c.agent.name} avec ${t.label}`, contract: { ...c, agent: { name: c.agent.name, tool: t.tool, ...(t.model ? { model: t.model } : {}) } } });
+    const { model: _previousModel, ...sameRole } = c.agent;
+    const role = team.roles.find((r) => r.id === sameRole.teamRoleId);
+    for (const t of team.tools) {
+      if (t.tool === c.agent.tool) continue;
+      const model = role?.tool === t.tool ? role.model : t.model;
+      successors.push({ name: `${c.agent.name} avec ${t.label}`, contract: { ...c, agent: { ...sameRole, tool: t.tool, ...(model ? { model } : {}) } } });
+    }
     return { helpers, successors };
   }
 
@@ -350,8 +392,7 @@ export class App {
   private updateRole(id: string, role: string, input: any) {
     const next = updateRole(this.team(id), role, input);
     if (role === "atlas") {
-      const now = this.agent();
-      if (input.tool !== now.tool || (input.tool === "claude" && input.model !== now.model)) this.setTool(String(input.tool), input.tool === "claude" ? String(input.model) : this.config.model);
+      if (input.tool !== this.config.tool || (input.tool === "claude" && input.model !== this.config.model)) this.setTool(String(input.tool), input.tool === "claude" ? String(input.model) : this.config.model);
     }
     this.saveTeam(id, next);
   }
@@ -415,7 +456,7 @@ export class App {
         const files = attach(dir, Array.isArray(a.files) ? a.files.map(String) : []).map((f) => ({ path: f.path, sha256: f.sha256 }));
         this.cards.delete(id);
         try {
-          await e.askAtlas(USER, text, this.agent(), this.tools(), { files, ...(recipient !== "Atlas" ? { to: recipient } : {}), targets: this.targets(id, e) });
+          await e.askAtlas(USER, text, this.agent(id), this.tools(), { files, ...(recipient !== "Atlas" ? { to: recipient } : {}), targets: this.targets(id, e) });
         } catch (x) {
           // Atlas ne peut pas répondre : quelques phrases simples restent possibles, avec la même carte à confirmer.
           const said = x instanceof Refused && ["engine_paused", "atlas_busy", "cap"].includes(x.code) && !files.length ? simplePhrase(text) : null;
@@ -536,8 +577,8 @@ export class App {
       case "fileSearch": return await searchText(dir, String(a.texte ?? ""), { majuscules: a.majuscules === true, ...(signal ? { signal } : {}) });
       case "fileRead": return await readFile(dir, String(a.chemin ?? ""));
 
-      case "teamCreate": this.saveTeam(id, createRole(this.team(id), a.role)); return;
-      case "teamUpdate": this.updateRole(id, String(a.id), a.role); return;
+      case "teamCreate": await this.checkRoleModel(a.role); this.saveTeam(id, createRole(this.team(id), a.role)); return;
+      case "teamUpdate": await this.checkRoleModel(a.role); this.updateRole(id, String(a.id), a.role); return;
       case "teamRemove": this.saveTeam(id, removeRole(this.team(id), String(a.id))); return;
       case "teamDuplicate": this.saveTeam(id, duplicateRole(this.team(id), String(a.id))); return;
       case "teamAssign": {
@@ -587,6 +628,7 @@ export class App {
     const base = { display: { last: display.last, ...(id && Object.hasOwn(display.projects, id) ? display.projects[id] : {}) }, projects, settings: this.settings(), team: this.tools(), preferences: preferencesPourProjet(lirePreferences(this.root), this.known(id) ? id : undefined) };
     if (!id || !projects.some((p) => p.id === id && !p.archived)) return base;
     const e = await this.engine(id);
+    const codexModels = this.tools().some((t) => t.tool === "codex") ? this.modelsNow(id) : null;
     const s = e.state;
     const plans = new Map(s.plans.map((p) => [p.id, p]));
     const planned = new Set(s.plans.filter((p) => p.decided === "accepted").flatMap((p) => p.taskIds));
@@ -625,7 +667,7 @@ export class App {
       ...base, project: id, mode: s.mode, paused: s.paused, tasks, pending,
       atlas: s.atlasRun ? { run: s.atlasRun, since: s.runs[s.atlasRun]!.startedAt } : null,
       runs: Object.values(s.runs).filter((r) => !r.ended).map((r) => ({ id: r.id, name: r.agent.name })),
-      plans: [...plans.values()].filter((p) => !p.decided), equipe: { roles: this.team(id).roles, tools: this.tools(), tasks: Object.values(s.tasks).filter((t) => REASSIGNABLE.includes(t.state) && !t.activeRun).map((t) => ({ id: t.id, objective: t.contracts.at(-1)!.objective })) },
+      plans: [...plans.values()].filter((p) => !p.decided), equipe: { roles: this.team(id).roles, tools: this.tools(), codexModels, tasks: Object.values(s.tasks).filter((t) => REASSIGNABLE.includes(t.state) && !t.activeRun).map((t) => ({ id: t.id, objective: t.contracts.at(-1)!.objective })) },
       card: this.card(id, e), names: this.team(id).roles.map((r) => r.name), memories: s.memory.length, seq: e.events.length, usage: e.usage(), cap: s.cap, exchangeCap: s.exchangeCap, quotas: s.quotas,
       feed: e.events.flatMap((ev) => this.feed(e, ev)).slice(-FEED),
     };

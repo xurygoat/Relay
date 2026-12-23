@@ -129,7 +129,7 @@ export function assignDefaultRole(tasks: PlannedTask[], dataDir: string, atlas: 
   return tasks.map((t) => {
     const contract = assign(team, t.contract, "nova");
     // Atlas a confié cette tâche à l'autre outil : X le voit dans le plan. Le rôle fixe seulement le nom et les droits.
-    if (t.contract.agent.tool !== atlas.tool) contract.agent = { ...t.contract.agent, name: contract.agent.name };
+    if (t.contract.agent.tool !== atlas.tool) { const { model: _, ...role } = contract.agent; contract.agent = { ...role, ...t.contract.agent, name: role.name }; }
     if (contract.reviewer?.tool === contract.agent.tool) {
       const other = ordered.find((tool) => tool.tool !== contract.agent.tool);
       if (other) contract.reviewer = { name: contract.reviewer.name, tool: other.tool, ...(other.model ? { model: other.model } : {}) };

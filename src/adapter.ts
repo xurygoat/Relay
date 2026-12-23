@@ -1,6 +1,7 @@
 import type { AgentRef, Contract, Role } from "./types.ts";
 import type { ReplyAs } from "./exchange.ts";
 import type { PlannedTask } from "./plan.ts";
+import type { CodexModel } from "./codex-models.ts";
 
 /** Un outil prêt à travailler. */
 export interface ToolInfo { tool: string; label: string; model?: string }
@@ -60,6 +61,7 @@ export interface Adapter {
   env?: Record<string, string>;
   /** Données propres à l'outil, ajoutées au message « start ». */
   extra(ctx: LaunchContext): Record<string, unknown>;
+  models?(): Promise<CodexModel[] | null>;
   /** Essaie réellement la protection. En cas de doute, « ok » est faux et « detail » dit pourquoi, pour X. */
   probeProtection(workspace: string): Promise<{ ok: boolean; detail: string }>;
 }

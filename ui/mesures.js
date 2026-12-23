@@ -97,6 +97,32 @@ function ligne(liste, nom, valeur) {
   liste.append(element("dt", nom), element("dd", valeur));
 }
 
+function activite(liste, donnees) {
+  for (const [nom, total] of [["Atlas", donnees.atlas], ["Agents", donnees.tasks]]) {
+    ligne(liste, nom, accorderLancements(total.launches) + " · " + formaterDureeTravail(total));
+    for (const categorie of total.categories ?? []) {
+      const partiel = categorie.reports > 0 && categorie.reports < total.launches;
+      const valeur = mesure(categorie.value, "tokens");
+      ligne(liste, nom + " · " + categories[categorie.key], partiel
+        ? "Au moins " + valeur + " (" + categorie.reports + " / " + total.launches + " lancements renseignés)"
+        : valeur);
+    }
+  }
+}
+
+function activiteParOutil(fragment, cle, titre, outils, at, reference) {
+  const details = blocRepliable(fragment, cle, titre, false);
+  for (const groupe of outils) {
+    const source = "Relay et " + groupe.tool;
+    activite(bloc(details, groupe.tool, source, at, reference).liste, groupe);
+    if (groupe.models.some(({ model }) => model !== null)) {
+      for (const modele of groupe.models) {
+        activite(bloc(details, groupe.tool + " · Modèle " + (modele.model ?? indisponible), source, at, reference).liste, modele);
+      }
+    }
+  }
+}
+
 function champ(formulaire, titre, pas) {
   const label = element("label", titre, "relay-mesures-champ");
   const input = element("input");
@@ -196,7 +222,7 @@ export function monter(racine) {
 
 export function dessiner(donnees) {
   if (!panneau || !donnees) return;
-  const { cap, usage, tasks, atlas, at, dayStartedAt, tokens, quotas, money, computer } = donnees;
+  const { cap, usage, tasks, atlas, at, dayStartedAt, dayByTool, project, tokens, quotas, money, computer } = donnees;
   const reference = at && Number.isFinite(Date.parse(at)) ? new Date(at) : new Date();
 
   if (panneau.statut.textContent !== cap.text) panneau.statut.textContent = cap.text;
@@ -237,6 +263,8 @@ export function dessiner(donnees) {
     tasks,
     atlas,
     tokens,
+    dayByTool,
+    project,
     quotas,
     money,
     computer,
@@ -309,6 +337,11 @@ export function dessiner(donnees) {
       }
       detailsTokens.append(liste);
     }
+  }
+  if (dayByTool?.length) activiteParOutil(fragment, "jour", "Détail du jour par outil", dayByTool, at, reference);
+  if (project) {
+    activite(bloc(fragment, "Activité du projet", "Relay", at, reference).liste, project);
+    if (project.byTool.length) activiteParOutil(fragment, "projet", "Détail du projet par outil", project.byTool, at, reference);
   }
 
   // 4. Coût en argent

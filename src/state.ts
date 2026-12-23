@@ -1,6 +1,10 @@
 import type { Contract, EventRecord, State, Task } from "./types.ts";
 import { canMove } from "./states.ts";
 
+declare module "./types.ts" {
+  interface Task { correctionDemandee?: boolean }
+}
+
 export const emptyState = (): State => ({
   projectDir: "", mode: "manual", paused: false, cap: { launches: 30, workMs: 2 * 60 * 60_000 },
   tasks: {}, runs: {}, actions: {}, tokens: {}, quotas: {}, plans: [], memory: [], exchanges: [], exchangeCap: 4,
@@ -57,8 +61,11 @@ export function apply(s: State, e: EventRecord): void {
       const t = task(), old = t.contracts[t.acceptedVersion - 1]?.agent, now = t.contracts[d.version - 1]!.agent;
       // Un nouvel agent ne reprend jamais la conversation du précédent.
       if (old && (old.name !== now.name || old.tool !== now.tool)) delete t.sessions.work;
+      if (t.acceptedVersion !== d.version) {
+        t.failures = 0;
+        delete t.correctionDemandee;
+      }
       t.acceptedVersion = d.version;
-      t.failures = 0;
       if (d.handover) t.handover!.status = "accepted";
       break;
     }
@@ -89,7 +96,7 @@ export function apply(s: State, e: EventRecord): void {
       delete t.activeRun;
       // La consigne de départ contenait ces messages. Après une coupure, ils sont redonnés.
       if (d.outcome === "done") noteRead(t, s.runs[d.runId]!.notes ?? []);
-      if (d.outcome === "lost") t.failures++;
+      if (e.change?.to === "interrupted") t.failures++;
       if (d.handover) t.handover = { ...d.handover, id: d.runId };
       // Après une coupure, la note de passation sert encore.
       else if (s.runs[d.runId]!.role === "work" && ["done", "failed"].includes(d.outcome)) delete t.handover;
@@ -119,7 +126,7 @@ export function apply(s: State, e: EventRecord): void {
     case "check.started": task().checking = d.checkId; break;
     case "check.ended": delete task().checking; break;
     case "result.approved": { const t = task(); t.approvedFingerprint = d.fingerprint; if (t.applied) t.applied.done = true; break; }
-    case "result.rejected": { const t = task(); t.comments.push(d.comment); t.failures = 0; break; }
+    case "result.rejected": { const t = task(); t.comments.push(d.comment); t.correctionDemandee = true; break; }
     case "settings.exchanges": s.exchangeCap = d.perTask; break;
     // Anciens journaux : l'accord est maintenant dans « contract.accepted ».
     case "handover.accepted": task().handover!.status = "accepted"; break;

@@ -4,6 +4,17 @@ Chaque version reste dans [sa branche](https://github.com/xurygoat/Relay/branche
 
 > **Versions 0.1.0 à 0.3.0 :** lance les tests seulement avec `npm test`. La commande `node --test` seule peut aussi lancer un essai avec un vrai modèle, qui utilise ton quota Claude. Corrigé dans la 0.3.1.
 
+## v0.5.0 : Un modèle par rôle, et des droits vérifiés à chaque lancement
+
+- Chaque rôle qui utilise Codex peut avoir son modèle, choisi dans la liste donnée par Codex. Sans liste, seul le modèle par défaut est accepté.
+- Relay relit les droits du rôle avant chaque lancement. Si le rôle a disparu ou perdu un droit, la tâche ne part pas et la raison est affichée.
+- Après un échec ou une coupure, Relay relance une seule fois, puis attend une décision.
+- Les Mesures séparent Atlas et les agents, par outil et par modèle.
+- Le lanceur qui isolera les tests du projet est présent, mais pas encore utilisé.
+- Testé sous Windows : 458 tests, 456 réussis, aucun échec, 2 ignorés (liens symboliques, et essais réels d'isolement). Les agents y sont simulés ou utilisent de faux modèles.
+
+Limites : les tests du projet ne sont pas encore isolés du reste du PC, et la collaboration n'a pas été essayée avec de vrais modèles. Une version plus ancienne de Relay ne peut pas relire les données créées par celle-ci : garder une copie du dossier de données avant de changer de version.
+
 ## v0.4.0 : Des agents qui collaborent, et un commit local
 
 - Un agent peut poser une question à un collègue, débattre avec lui ou lui passer la main. En mode manuel, chaque échange demande un accord. Un accord entre agents ne valide rien et ne donne aucun droit.
