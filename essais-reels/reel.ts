@@ -1,11 +1,13 @@
 // Essai RÉEL : utilise un peu du quota de X. Lancé à la main, jamais par la suite de tests.
 // Une petite demande avec Haiku : un lancement d'Atlas, un de Nova.
+// Hors de test/, car « node --test » lance tout ce que ce dossier contient. Commande : node essais-reels/reel.ts --avec-quota
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { Engine, USER } from "../src/engine.ts";
 import { ClaudeAdapter, claudeLoggedIn, findClaude } from "../src/claude.ts";
 
+if (!process.argv.includes("--avec-quota")) { console.log("Rien n'est lancé. Cet essai utilise ton quota Claude : ajoute --avec-quota pour l'accepter."); process.exit(1); }
 const base = fs.mkdtempSync(path.join(os.tmpdir(), "relay-reel-"));
 const project = path.join(base, "faux-projet");
 fs.mkdirSync(project);

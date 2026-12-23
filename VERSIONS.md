@@ -2,6 +2,16 @@
 
 Chaque version reste dans [sa branche](https://github.com/xurygoat/Relay/branches/all?query=versions).
 
+> **Versions 0.1.0 à 0.3.0 :** lance les tests seulement avec `npm test`. La commande `node --test` seule peut aussi lancer un essai avec un vrai modèle, qui utilise ton quota Claude. Corrigé dans la 0.3.1.
+
+## v0.3.1 : Essai réel séparé des tests
+
+Même code que la 0.3.0, qui passe 239 tests sur 239 sous Windows. Un seul fichier de contrôle change de place.
+
+- L'essai avec un vrai modèle était dans le dossier `test`. La commande `node --test`, sans autre précision, pouvait donc le lancer et utiliser un peu de quota Claude. Il est maintenant dans `essais-reels` et refuse de démarrer sans `--avec-quota`.
+- `npm test` ne le lançait pas, et ne le lance toujours pas.
+- Avec les versions 0.1.0 à 0.3.0, utiliser seulement `npm test`.
+
 ## v0.3.0 : Des écrans complets, et les tests du projet
 
 - Nouveaux onglets : Suivi, Fichiers, Journal, Mémoire, Équipe, Mesures et Terminal, plus les Réglages.
