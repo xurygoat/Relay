@@ -142,6 +142,7 @@ export function panneaux({ barre, main, agir, erreur, rafraichir, retenir = () =
     b.type = "button";
     b.id = `o-${nom}`;
     b.textContent = titre;
+    b.title = titre;
     b.setAttribute("role", "tab");
     b.setAttribute("aria-controls", `p-${nom}`);
     b.addEventListener("click", () => montrer(nom));
@@ -157,7 +158,7 @@ export function panneaux({ barre, main, agir, erreur, rafraichir, retenir = () =
   }
   barre.addEventListener("keydown", (e) => {
     const noms = [...boutons.keys()], i = noms.indexOf(choisi);
-    const j = { ArrowRight: i + 1, ArrowLeft: i - 1, Home: 0, End: noms.length - 1 }[e.key];
+    const j = { ArrowDown: i + 1, ArrowUp: i - 1, ArrowRight: i + 1, ArrowLeft: i - 1, Home: 0, End: noms.length - 1 }[e.key];
     if (j === undefined) return;
     e.preventDefault();
     montrer(noms.at(j % noms.length), true);
@@ -192,6 +193,7 @@ export function panneaux({ barre, main, agir, erreur, rafraichir, retenir = () =
       } else actualiser();
       const attente = (v.pending?.length ?? 0) + (v.tasks ?? []).filter((t) => t.accepted && (["uncertain", "awaiting_approval"].includes(t.state) || t.handover || ["allow", "x"].includes(t.exchange?.next))).length + (v.plans?.length ?? 0) + (v.card ? 1 : 0);
       boutons.get("discussion").textContent = attente ? `Discussion (${attente})` : "Discussion";
+      boutons.get("discussion").setAttribute("data-n", attente || "");
       boutons.get("memoire").textContent = v.memories ? `Mémoire (${v.memories})` : "Mémoire";
     },
     message(e) { if (e.project === projet) void ouverts.get("terminal")?.message(e); },

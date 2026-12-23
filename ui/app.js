@@ -149,8 +149,10 @@ function draw() {
   put("archives", archived, () => archived.length ? [el("details", { "data-key": "archives" }, el("summary", { textContent: `Archives (${archived.length})` }),
     ...archived.map((p) => el("div", { className: "project" }, el("span", { className: "grow", textContent: p.name, title: p.dir }), el("button", { type: "button", className: "link", textContent: "Rétablir", on: (e) => act(e.currentTarget, "restoreProject", { project: p.id }) }))))] : []);
   message.actualiser(v);
-  $("project-name").textContent = v.projects.find((p) => p.id === current)?.dir ?? "";
-  $("composer").hidden = $("mode-box").hidden = $("pause").hidden = !on;
+  const here = v.projects.find((p) => p.id === current);
+  $("project-name").textContent = here?.name ?? "";
+  $("project-name").title = here?.dir ?? "";
+  $("composer").hidden = $("mode-box").hidden = $("pause").hidden = $("chat-head").hidden = $("ask-atlas").hidden = !on;
   if (on) {
     $("mode").value = v.mode;
     $("pause").textContent = v.paused ? "Reprendre" : "Tout mettre en pause";
@@ -162,7 +164,8 @@ function draw() {
   const feed = $("feed"), low = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 80;
   if (put("feed", feedData, () => on ? feedNodes(v, plans) : [welcome()]) && low) feed.scrollTop = feed.scrollHeight;
   drawLive();
-  if (!on) { message.vider(); for (const id of ["asks", "tasks"]) { $(id).replaceChildren(); drawn[id] = ""; } $("footer").textContent = ""; return; }
+  if (!on) { message.vider(); for (const id of ["asks", "tasks", "team", "progress", "working"]) { $(id).replaceChildren(); drawn[id] = ""; } $("footer").textContent = ""; drawn.footer = ""; return; }
+  side(v);
   // Ce qui attend X passe devant, dans la discussion.
   const toDecide = v.tasks.filter((t) => t.accepted && t.state === "awaiting_approval");
   const talks = v.tasks.filter((t) => t.exchange && ["allow", "x"].includes(t.exchange.next)), passes = v.tasks.filter((t) => t.handover);
@@ -174,7 +177,7 @@ function draw() {
     return shown.length ? shown.map(taskCard) : [el("p", { className: "muted", textContent: toDecide.length ? "La seule tâche ouverte attend ta décision, dans la discussion." : "Les tâches apparaissent ici quand tu acceptes un plan." })];
   });
   footer(v);
-  if (shown !== v.project) { shown = v.project; openTask = v.display?.task ?? ""; markTask()?.scrollIntoView({ block: "nearest" }); } else markTask();
+  if (shown !== v.project) { memory = null; setTimeout(readMemory, 0); shown = v.project; openTask = v.display?.task ?? ""; markTask()?.scrollIntoView({ block: "nearest" }); } else markTask();
 }
 /** Marque la carte de la dernière tâche ouverte, et la renvoie. */
 function markTask() {
@@ -196,6 +199,31 @@ function welcome() {
 }
 
 const NAMES = { claude: "Claude Code", codex: "Codex", simulation: "Simulation" };
+const KINDS = { plan: "Manager", work: "Réalisation", review: "Vérification" };
+/** Initiale et couleur d'un membre de l'équipe. La couleur ne dit rien seule : le nom est toujours écrit. */
+function face(v, who) {
+  if (who === "X") return {};
+  const roles = v.equipe?.roles ?? [], i = roles.findIndex((r) => r.name === who), r = roles[i];
+  const color = r?.kind === "plan" ? "plan" : r?.kind === "review" ? "review" : r && i > 2 ? "other" : "work";
+  return { "data-i": [...String(who)][0]?.toUpperCase() ?? "?", "data-c": color };
+}
+/** Équipe, avancement du plan et agents au travail. Rien que des faits du moteur. */
+function side(v) {
+  const roles = v.equipe?.roles ?? [], busy = new Set((v.runs ?? []).map((r) => r.name));
+  put("team", [roles, [...busy]], () => roles.map((r) => el("li", { ...face(v, r.name), title: r.mission },
+    el("b", { textContent: r.name }), el("span", { textContent: `${KINDS[r.kind] ?? r.kind}${busy.has(r.name) ? " · au travail" : ""}` }))));
+  const all = v.tasks.filter((t) => t.accepted && t.state !== "cancelled"), done = all.filter((t) => t.state === "validated").length;
+  put("progress", [done, all.length], () => all.length ? [
+    el("p", {}, el("b", { textContent: `${done} sur ${all.length}` }), ` ${all.length > 1 ? "tâches validées" : "tâche validée"}`),
+    el("progress", { max: all.length, value: done, "aria-label": "Tâches validées" }),
+    el("button", { type: "button", className: "link", textContent: "Voir le suivi et les dates", "data-key": "follow", on: () => ecrans.montrer("suivi", true) }),
+  ] : [el("p", { className: "muted", textContent: "Aucun plan accepté pour l'instant." })]);
+  const working = v.tasks.filter((t) => t.active);
+  put("working", working.map((t) => [t.id, t.active.name, t.active.role]), () => working.length ? [
+    el("h2", { textContent: `Au travail · ${working.length}` }),
+    el("ul", {}, ...working.map((t) => el("li", { textContent: `${t.active.name} · ${t.active.role === "review" ? "vérifie" : "réalise"} ${t.id}` }))),
+  ] : []);
+}
 const openDiff = changesUi({ el, act, $, pre, projet: affiche });
 const openPoints = pointsUi({ el, act, $, projet: affiche });
 const openCommit = commitUi({ el, act, $, toast, projet: affiche });
@@ -220,8 +248,8 @@ function feedNodes(v, plans) {
   const out = [];
   if (!v.feed.length) out.push(el("div", { className: "empty" }, el("h1", { textContent: "Que veux-tu changer ?" }), el("p", { textContent: "Écris ta demande en bas. Atlas lit le projet et te propose un plan. Rien n'est modifié avant ton accord." })));
   for (const f of v.feed) {
-    if (f.kind === "user" || f.kind === "agent") out.push(el("div", { className: `msg ${f.kind}` }, el("b", { textContent: `${f.who === "X" ? "Toi" : f.who}${f.to ? ` à ${f.to}` : ""}  ${time(f.time)}` }), f.text, f.files && el("p", { className: "muted", textContent: `Fichiers joints : ${f.files.join(", ")}` })));
-    else if (f.kind === "talk") out.push(el("div", { className: "msg talk" }, el("b", { textContent: `${f.who} à ${f.to}  ${time(f.time)}${f.debate ? "  Débat" : ""}` }), f.accord !== undefined && el("span", { className: f.accord ? "yes" : "no", textContent: f.accord ? "D'accord. " : "Pas d'accord. " }), f.text));
+    if (f.kind === "user" || f.kind === "agent") out.push(el("div", { className: `msg ${f.kind}`, ...face(v, f.who) }, el("b", { textContent: `${f.who === "X" ? "Toi" : f.who}${f.to ? ` à ${f.to}` : ""}  ${time(f.time)}` }), f.text, f.files && el("p", { className: "muted", textContent: `Fichiers joints : ${f.files.join(", ")}` })));
+    else if (f.kind === "talk") out.push(el("div", { className: "msg talk", ...face(v, f.who) }, el("b", { textContent: `${f.who} à ${f.to}  ${time(f.time)}${f.debate ? "  Débat" : ""}` }), f.accord !== undefined && el("span", { className: f.accord ? "yes" : "no", textContent: f.accord ? "D'accord. " : "Pas d'accord. " }), f.text));
     else if (f.kind === "talk-end") out.push(el("p", { className: "note talk", textContent: f.text }));
     else if (f.kind === "plan") out.push(planCard(f, v, plans.some((p) => p.id === f.plan)));
     else out.push(el("p", { className: f.kind, textContent: f.text }));
@@ -232,7 +260,7 @@ function drawLive() {
   document.querySelectorAll(".live").forEach((n) => n.remove());
   if (!view.project) return;
   const feed = $("feed"), low = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 120;
-  for (const r of view.runs ?? []) if (live[r.id]?.trim()) feed.append(el("div", { className: "msg live", "aria-hidden": "true" }, el("b", { textContent: r.name }), live[r.id]));
+  for (const r of view.runs ?? []) if (live[r.id]?.trim()) feed.append(el("div", { className: "msg live", "aria-hidden": "true", ...face(view, r.name) }, el("b", { textContent: r.name }), live[r.id]));
   const waits = view.atlas && !live[view.atlas.run]?.trim();
   if (waits) feed.append(el("p", { className: "note live" }, "Atlas lit le projet… ", button("Arrêter", "stopAtlas", {}, "link")));
   if (low) feed.scrollTop = feed.scrollHeight;
@@ -262,6 +290,12 @@ function talkCard(t) {
   return el("div", { className: "card" }, el("h3", { textContent: `À toi de trancher : ${x.text}` }), el("p", { className: "muted", textContent: `${t.id}. ${x.reason}.` }),
     el("div", { className: "sides" }, side(x.from, last(x.from) ?? x.position, "opener"), side(x.to, last(x.to), "colleague")),
     el("div", { className: "row" }, mine, button("Couper l'échange", "exchangeStop", id)));
+}
+/** Même fenêtre que « Demander une correction » après les changements. */
+function openReject(t) {
+  Object.assign($("d-reject").dataset, { project: affiche(), task: t.id });
+  $("comment").value = "";
+  $("d-reject").showModal();
 }
 /** Répondre dans un échange, ou écrire à l'agent d'une tâche. */
 function openTalk(t, write = false) {
@@ -331,7 +365,8 @@ function taskCard(t) {
   else if (["paused", "interrupted", "failed"].includes(t.state)) { go("Reprendre"); b.push(button("Recommencer à zéro", "restart", id)); }
   else if (t.state === "blocked") b.push(button("Recommencer à zéro", "restart", id));
   else if (t.state === "to_verify") { if (t.toReview) go("Faire vérifier"); else b.push(button("Vérifier à nouveau", "verify", id)); }
-  else if (t.state === "awaiting_approval") b.push(el("button", { type: "button", className: "main-action", "data-key": "see" + t.id, textContent: "Voir et décider", on: () => openDiff(t) }));
+  else if (t.state === "awaiting_approval") b.push(el("button", { type: "button", className: "main-action", "data-key": "see" + t.id, textContent: "Voir et décider", on: () => openDiff(t) }),
+    el("button", { type: "button", className: "refuse", "data-key": "no" + t.id, textContent: "Refuser", title: "Refuser et dire à l'agent quoi corriger", on: () => openReject(t) }));
   // Avant de lancer un test ou de reprendre, X peut lire ce que l'agent a déjà changé dans sa copie.
   if (t.worked && !t.active && ["to_verify", "paused", "interrupted", "failed", "blocked", "uncertain"].includes(t.state) || t.state === "validated" && t.written) b.push(el("button", { type: "button", "data-key": "see" + t.id, textContent: "Voir les changements", on: () => openDiff(t) }));
   if (t.canCommit) b.push(el("button", { type: "button", "data-key": "commit" + t.id, textContent: "Enregistrer dans Git", on: () => openCommit(t) }));
@@ -339,7 +374,7 @@ function taskCard(t) {
   if (!t.active && !t.checking && ["ready", "paused", "interrupted", "failed", "blocked", "to_verify", "awaiting_approval"].includes(t.state)) b.push(button("Abandonner", "cancel", id, "refuse"));
   if (t.tell) b.push(el("button", { type: "button", "data-key": "tell" + t.id, textContent: `Écrire à ${t.tell.name}`, on: () => openTalk(t, true) }));
   if (t.points && !t.checking) b.push(el("button", { type: "button", "data-key": "points" + t.id, textContent: "Points de retour", on: () => openPoints(t) }));
-  return el("div", { className: "card", id: `tache-${t.id}`, tabIndex: -1 }, el("h3", { textContent: `${t.id}. ${t.objective}` }),
+  return el("div", { className: "card", id: `tache-${t.id}`, tabIndex: -1, "data-state": t.active || t.checking ? "running" : t.state }, el("h3", { textContent: `${t.id}. ${t.objective}` }),
     el("p", { className: `state ${TONE[t.state] ?? ""}`, textContent: talking ? (x.next === "arbiter" ? `Atlas départage ${x.from} et ${x.to}` : `${x.from} attend la réponse de ${x.to}`) : t.active && x && x.next !== "opener" ? `${x.from} attend ta réponse` : t.active ? `${t.active.name} ${t.active.role === "review" ? "vérifie" : "travaille"}` : t.checking ? "Relay lance les tests" : t.state === "ready" && t.waitsFor.length ? `Attend ${t.waitsFor.join(", ")}` : t.label[0].toUpperCase() + t.label.slice(1) }),
     !t.active && !["ready", "validated"].includes(t.state) && el("p", { className: "muted", textContent: t.reason }),
     t.checks.length > 0 && !t.active && el("div", {}, el("p", {}, `Tests à lancer sur ton PC : `, el("code", { textContent: t.checks.join(", ") })),
@@ -353,19 +388,42 @@ function taskCard(t) {
     b.length > 0 && el("div", { className: "row" }, ...b));
 }
 
+let memory = null;
+const EDITING = JSON.stringify("édition");
+const size = (octets) => octets == null ? "inconnue" : octets >= 1024 ** 3 ? `${(octets / 1024 ** 3).toLocaleString("fr", { maximumFractionDigits: 1 })} Go` : `${Math.round(octets / 1024 ** 2)} Mo`;
+/** Relevé toutes les 30 s, et seulement quand la fenêtre est visible. */
+async function readMemory() {
+  if (!view.project || document.hidden) return;
+  const project = view.project;
+  try {
+    const m = await agir("measures", { project });
+    memory = m?.computer ? { at: m.computer.at, relay: m.computer.relay?.memoryBytes, agents: m.computer.agents?.memoryBytes, pc: m.computer.pc?.memoryBytes, total: m.computer.pc?.totalMemoryBytes } : null;
+  } catch { memory = null; }
+  if (view.project === project) footer(view);
+}
+if (typeof setInterval === "function") setInterval(readMemory, 30_000);
 function footer(v) {
-  const q = Object.entries(v.quotas).flatMap(([tool, x]) => x.windows.map((w) => `${NAMES[tool] ?? tool}, ${w.name} : ${w.usedPercent} % utilisés (relevé à ${time(x.at)}, remise à zéro ${new Date(w.resetsAt).toLocaleString("fr", { weekday: "short", hour: "2-digit", minute: "2-digit" })})`));
-  const parts = [`Aujourd'hui : ${v.usage.launches} lancements sur ${v.cap.launches}, dont ${v.usage.atlasLaunches} pour Atlas`,
-    `Travail des agents : ${v.usage.workMsIsMinimum ? "au moins " : ""}${Math.ceil(v.usage.workMs / 60000)} min sur ${Math.round(v.cap.workMs / 60000)}`,
-    ...(q.length ? q : ["Quota Claude : non disponible avant le premier lancement"])];
-  put("footer", parts, () => [...parts.map((p) => el("span", { textContent: p })), el("button", { type: "button", className: "link", textContent: "Changer le plafond", on: changeCap })]);
+  // Un relevé de mémoire ne doit pas effacer les nombres que X est en train d'écrire.
+  if (drawn.footer === EDITING && v.project === shown) return;
+  const q = Object.entries(v.quotas).flatMap(([tool, x]) => x.windows.map((w) => ({ label: `${NAMES[tool] ?? tool} ${w.name}`, used: w.usedPercent,
+    title: `Relevé à ${time(x.at)}, remise à zéro ${new Date(w.resetsAt).toLocaleString("fr", { weekday: "short", hour: "2-digit", minute: "2-digit" })}` })));
+  const usage = [`Aujourd'hui : ${v.usage.launches} lancements sur ${v.cap.launches}, dont ${v.usage.atlasLaunches} pour Atlas`,
+    `Travail des agents : ${v.usage.workMsIsMinimum ? "au moins " : ""}${Math.ceil(v.usage.workMs / 60000)} min sur ${Math.round(v.cap.workMs / 60000)}`];
+  const ram = memory ? `RAM : Relay ${size(memory.relay)} · agents ${size(memory.agents)} · PC ${size(memory.pc)} sur ${size(memory.total)}` : "RAM : non mesurée";
+  put("footer", [usage, q, ram], () => [
+    ...(q.length ? q.map((w) => el("span", { className: "quota", title: w.title }, `${w.label} : ${w.used == null ? "inconnu" : `${w.used} % utilisés`}`,
+      w.used != null && el("progress", { max: 100, value: w.used, "aria-hidden": "true" }))) : [el("span", { textContent: "Quotas : non disponibles avant le premier lancement" })]),
+    ...usage.map((p) => el("span", { textContent: p })),
+    el("button", { type: "button", className: "link", textContent: "Changer le plafond", on: changeCap }),
+    el("span", { className: "ram", textContent: ram, title: memory ? `Relevé à ${time(memory.at)}` : "Disponible sous Windows" }),
+  ]);
 }
 function changeCap() {
   const project = affiche(), box = $("footer"), n = el("input", { type: "number", min: 0, value: view.cap.launches, "aria-label": "Lancements par jour" }), m = el("input", { type: "number", min: 0, value: Math.round(view.cap.workMs / 60000), "aria-label": "Minutes par jour" }), k = el("input", { type: "number", min: 0, value: view.exchangeCap, "aria-label": "Réponses entre agents par tâche" });
   drawn.footer = "";
   const save = el("button", { type: "button", textContent: "Enregistrer", on: async () => { await act(null, "cap", { project, launches: n.value, minutes: m.value }); await act(null, "exchangeCap", { project, perTask: k.value }); drawn.footer = ""; refresh(); } });
   box.replaceChildren(n, "lancements par jour", m, "minutes par jour", k, "réponses entre agents par tâche", save);
-  drawn.footer = JSON.stringify("édition");
+  drawn.footer = EDITING;
   n.focus();
 }
 
@@ -410,6 +468,13 @@ $("d-add").querySelector("form").addEventListener("submit", async (e) => {
 for (const d of document.querySelectorAll("dialog")) d.addEventListener("close", () => setTimeout(() => backTo()));
 for (const b of document.querySelectorAll("[data-close]")) b.addEventListener("click", () => b.closest("dialog").close());
 
+function askAtlas() {
+  if (!view.project || document.querySelector("dialog[open]")) return;
+  ecrans.montrer("discussion");
+  $("text").focus();
+}
+$("ask-atlas").addEventListener("click", askAtlas);
+document.addEventListener("keydown", (e) => { if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "k" && !e.target.closest?.("#p-terminal")) { e.preventDefault(); askAtlas(); } });
 $("composer").addEventListener("submit", async (e) => {
   e.preventDefault();
   const text = $("text").value;

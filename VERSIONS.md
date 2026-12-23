@@ -6,6 +6,24 @@ Chaque version reste dans [sa branche](https://github.com/xurygoat/Relay/branche
 >
 > **Versions 0.1.0 à 0.3.0 :** lance les tests seulement avec `npm test`. La commande `node --test` seule peut aussi lancer un essai avec un vrai modèle, qui utilise ton quota Claude.
 
+## v0.7.0 : Nouveau design d'après les maquettes
+
+- Les écrans sont dans la colonne de gauche, avec des icônes. Dans une petite fenêtre, il ne reste que les icônes.
+- La discussion montre l'équipe, un avatar par agent, et l'outil d'Atlas sous la zone de message.
+- À droite, « Plan du projet » montre les tâches validées, les tâches ouvertes et les agents au travail.
+- En bas, les quotas ont une barre. Sous Windows, la mémoire utilisée par Relay, les agents et le PC est affichée.
+- « Refuser » est à côté de « Voir et décider ». Ctrl+K place le curseur dans le message pour Atlas.
+- Thèmes sombre et clair.
+- Testé sous Windows, isolation réelle comprise : 642 tests, 641 réussis, aucun échec, 1 ignoré (liens symboliques).
+
+Limites connues :
+
+- Studio 3D, navigateur, images et planification, visibles sur les maquettes, n'existent pas encore.
+- Un test relancé sans isolation a tous les droits de l'utilisateur sur le PC.
+- Un secret écrit dans un fichier au nom ordinaire est lu par les modèles.
+- Un projet placé dans AppData avec un dossier `node_modules` n'a pas d'isolation prouvée.
+- Une version plus ancienne que la 0.6 ne peut pas relire les données créées par celle-ci : garder une copie du dossier de données avant de changer de version.
+
 ## v0.6.5 : Corrections après les essais avec de vrais agents
 
 - Codex développeur ne renonce plus en se croyant en lecture seule : sa consigne dit qu'il peut écrire avec les outils de Relay.

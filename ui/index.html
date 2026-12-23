@@ -7,35 +7,46 @@
 </head>
 <body>
 <header>
-  <strong class="logo">Relay</strong><span id="project-name"></span><span class="grow"></span>
-  <label id="mode-box" hidden>Modifications dans la copie
-    <select id="mode"><option value="manual">Me demander à chaque fois</option><option value="auto">Automatiques</option></select></label>
+  <strong class="logo">Relay</strong><span id="project-name"></span><span id="local" title="Relay tourne sur ce PC">Local</span><span class="grow"></span>
+  <button type="button" id="ask-atlas" hidden aria-keyshortcuts="Control+K"><span>Demander à Atlas</span><kbd>Ctrl K</kbd></button>
+  <span class="grow"></span>
   <button id="pause" hidden></button>
 </header>
 <div id="offline" role="alert" hidden>Relay est fermé. Double-clique sur <b>relay.cmd</b> pour le rouvrir.</div>
 <div class="columns">
   <nav aria-label="Projets">
-    <h2>Projets</h2><div id="projects"></div><button id="add">Ajouter un projet</button><div id="archives"></div>
-    <span class="grow"></span>
-    <h2>Atlas utilise</h2>
-    <select id="tool" aria-label="Outil d'Atlas"></select>
-    <select id="model" aria-label="Modèle"></select>
-    <p id="tool-note" class="muted"></p>
+    <button id="add">Ajouter un projet</button>
+    <h2 class="hors-ecran">Projets</h2><div id="projects"></div><div id="archives"></div>
   </nav>
+  <div id="tabs" role="tablist" aria-label="Écrans du projet" aria-orientation="vertical" hidden></div>
   <main>
-    <div id="tabs" role="tablist" aria-label="Écrans du projet" hidden></div>
     <div id="p-discussion" role="tabpanel" aria-labelledby="o-discussion">
+    <div id="chat-head" hidden>
+      <h1>Discussion d'équipe</h1>
+      <label id="mode-box" hidden title="Modifications dans la copie de travail. Ton dossier ne change jamais sans ton approbation.">
+        <span class="hors-ecran">Modifications dans la copie</span>
+        <select id="mode"><option value="manual">Mode manuel</option><option value="auto">Mode automatique</option></select></label>
+      <ul id="team" aria-label="Équipe du projet"></ul>
+    </div>
     <div id="feed" role="log" aria-label="Discussion" tabindex="0"></div>
     <div id="asks" role="region" aria-label="À décider" tabindex="-1"></div>
     <form id="composer" hidden>
       <div id="joints"></div>
-      <textarea id="text" rows="2" aria-label="Message pour Atlas" placeholder="Décris à Atlas ce que tu veux changer dans ce projet"></textarea>
-      <button type="button" id="joindre">Joindre</button>
-      <button id="send" class="main-action">Envoyer</button>
+      <textarea id="text" rows="2" aria-label="Message pour Atlas" placeholder="Donne une instruction à Atlas…"></textarea>
+      <button type="button" id="joindre" title="Joindre un fichier du projet">Joindre</button>
+      <button id="send" class="main-action" title="Envoyer (Entrée)">Envoyer</button>
+      <div id="atlas-tool"><span>Atlas utilise</span>
+        <select id="tool" aria-label="Outil d'Atlas"></select>
+        <select id="model" aria-label="Modèle"></select>
+        <p id="tool-note"></p></div>
     </form>
     </div>
   </main>
-  <aside aria-label="Tâches"><h2>Tâches</h2><div id="tasks" role="region" aria-label="Liste des tâches" tabindex="-1"></div></aside>
+  <aside aria-label="Tâches">
+    <h2 id="plan-title">Plan du projet</h2><div id="progress"></div>
+    <div id="tasks" role="region" aria-label="Liste des tâches" tabindex="-1"></div>
+    <div id="working"></div>
+  </aside>
 </div>
 <footer id="footer"></footer>
 <div id="toast" role="alert" hidden></div>

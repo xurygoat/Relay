@@ -9,9 +9,9 @@ Relay fait travailler des agents IA sur un projet, sur ton PC. Atlas lit la dema
 Double-clique sur `relay.cmd`. Il faut Node 22.18 ou plus récent. La fenêtre noire doit rester ouverte : la fermer arrête Relay.
 
 1. **Ajouter un projet** : choisis son dossier.
-2. Choisis en bas à gauche l'outil d'Atlas. **Simulation** montre le parcours sans quota. Avec **Claude Code** ou **Codex**, Atlas répartit les tâches entre les outils connectés, ce qui utilise leurs quotas. Pour un seul outil, dis-le dans ta demande.
+2. Choisis l'outil d'Atlas sous la zone de message. **Simulation** montre le parcours sans quota. Avec **Claude Code** ou **Codex**, Atlas répartit les tâches entre les outils connectés, ce qui utilise leurs quotas. Pour un seul outil, dis-le dans ta demande.
 3. Écris ta demande, puis lis le plan et accepte-le.
-4. Accepte ou refuse chaque modification dans la copie. Le menu en haut permet de les rendre automatiques.
+4. Accepte ou refuse chaque modification dans la copie. Le **mode automatique**, en haut de la discussion, les accepte pour toi.
 5. Ouvre **Voir et décider**, puis approuve ou demande une correction.
 
 ## Les écrans
