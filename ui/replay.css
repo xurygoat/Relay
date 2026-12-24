@@ -1,0 +1,4 @@
+#p-replay .journal-pages input{flex:1 1 12rem;accent-color:var(--accent)}
+#p-replay .journal-filtres label{max-width:24rem}
+#p-replay .journal-resume::before{content:none}
+#p-replay .card h3:first-child{margin-top:4px}

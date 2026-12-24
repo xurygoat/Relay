@@ -1,18 +1,20 @@
+import { agentChoice } from "./choix-modele.js";
+
 const RIGHTS = { write: "modifier des fichiers, dans une copie du projet", test: "lancer des tests", commit: "enregistrer dans Git" };
 
 /** Tout ce que X accepte pour une tâche, toujours dans le même ordre, même quand il n'y a rien. */
 export function planLines(t, names) {
   const files = t.scope.map((s) => (s === "." ? "tout le projet" : s)).join(", ");
-  const tool = (a) => `${names[a.tool] ?? a.tool}${a.model ? ` (${a.model})` : ""}`;
+  const who = (a) => [`${a.name}, avec ${agentChoice(a, names)}`, a.routingReason].filter(Boolean).join(". ");
   const why = t.sameFiles.length ? ` (mêmes fichiers que ${t.sameFiles.join(", ")})` : "";
   return [
-    ["Agent", `${t.agent.name}, avec ${tool(t.agent)}`],
+    ["Agent", who(t.agent)],
     ["Droits", t.rights.map((r) => RIGHTS[r] ?? r).join(", ") || "aucun"],
     ["Zone", files],
     ...(t.isolated ? [["Isolation", "Vérifiée avant chaque lancement"]] : []),
     ["Ordre", t.dependencies.length ? `Commence après ${t.dependencies.join(", ")}${why}` : "N'attend aucune autre tâche"],
     ["Vérification", t.tests.length ? `Tests à lancer ensuite, avec ton accord : ${t.tests.join(", ")}` : "Aucun test à lancer par Relay"],
-    ["Relecture", t.reviewer ? `${t.reviewer.name}, avec ${tool(t.reviewer)}` : "Pas de second agent"],
+    ["Relecture", t.reviewer ? who(t.reviewer) : "Pas de second agent"],
   ];
 }
 
@@ -28,7 +30,7 @@ export function planUi({ el, button, act, call, $, names, projet }) {
         open && el("div", { className: "row" },
           el("button", { type: "button", "data-key": `edit:${t.id}`, "aria-label": `Modifier ${t.id}`, textContent: "Modifier", on: () => edit(f.plan, t, tasks, v.team) }),
           tasks.length > 1 && button("Retirer", "removePlanTask", { plan: f.plan, task: t.id })))),
-      open ? el("div", { className: "row" }, button("Accepter et lancer", "acceptPlan", { plan: f.plan }, "main-action"), button("Refuser le plan", "refusePlan", { plan: f.plan }, "refuse"),
+      open ? el("div", { className: "row" }, button("Accepter et lancer", "acceptPlan", { plan: f.plan, versions: Object.fromEntries(tasks.map((t) => [t.id, t.version])) }, "main-action"), button("Refuser le plan", "refusePlan", { plan: f.plan }, "refuse"),
         el("span", { className: "muted", textContent: "Rien n'est lancé avant ton accord. Tu peux aussi écrire à Atlas." }))
         : el("p", { className: "muted", textContent: f.decided === "accepted" ? "Accepté" : "Refusé ou remplacé" }));
   }

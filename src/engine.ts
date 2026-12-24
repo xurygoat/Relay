@@ -2,12 +2,12 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawn, type ChildProcess } from "node:child_process";
 import { createInterface } from "node:readline";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { redact, redactDelta } from "./redact.ts";
 import {
   ACTION_KINDS, Refused,
   type Action, type ActionRequest, type AgentRef, type Exchange, type FileChange, type Handover, type Actor, type Contract, type EventRecord, type Evidence,
-  type Mode, type Role, type Run, type State, type StateChange, type Task, type TaskState,
+  type Level, type Mode, type Role, type Run, type State, type StateChange, type Task, type TaskState,
 } from "./types.ts";
 import { TEXTS, type TextCode } from "./texts.ts";
 import { Journal } from "./journal.ts";
@@ -21,7 +21,7 @@ import { changedFiles, fileHash, fingerprint, listPoints, prepareWorkspace, rest
 import { prepareWorkspace as copyProject } from "./workspace.ts";
 import { conflicts } from "./git-diff.ts";
 import { commitMessage, commitPreview, commitTask } from "./git-commit.ts";
-import { Memoire, forPrompt, proposer, type ResultatMemoire, type SaisieMemoire } from "./memory.ts";
+import { Memoire, forPrompt, proposer, type ResultatMemoire, type CorrectionMemoire, type SaisieMemoire } from "./memory.ts";
 import { measures, type groupComputer, type ProcessRoot } from "./measures.ts";
 import { proposeDue, timeline } from "./timeline.ts";
 import { applyFiles, checkTargets, clearWriteReceipts, filesDiff, undoFiles, type FileDiff } from "./project.ts";
@@ -40,6 +40,8 @@ import { runCheck, type CheckLaunch } from "./check-runner.ts";
 import { PROBE_ADDRESS } from "./codex.ts";
 import { evidenceView, type CommandProof } from "./evidence.ts";
 import type { Adapter, LaunchContext, ToolInfo } from "./adapter.ts";
+import type { CodexModel } from "./codex-models.ts";
+import { AUTOMATIQUE, DEFAUT_OUTIL, choisir, quotaUtilise } from "./routing.ts";
 
 export const USER: Actor = { kind: "user", name: "X" };
 export const ATLAS: Actor = { kind: "atlas", name: "Atlas" };
@@ -103,6 +105,7 @@ export interface Options {
   mission?: (name: string) => string | undefined;
   /** Confie une tâche du plan au rôle que X a nommé dans sa demande. */
   assign?: (name: string, contract: Contract) => Contract;
+  modeles?: () => readonly CodexModel[] | null;
   /** Qui peut être consulté ou prendre la suite. Sans cette option, les agents travaillent seuls. */
   colleagues?: (contract: Contract, agent: AgentRef) => Colleagues;
   /** Atlas, pour trancher un débat. Sans lui, X tranche. */
@@ -252,13 +255,30 @@ export class Engine {
   /** Outils proposés à Atlas lors de la dernière demande. */
   private atlasTools: ToolInfo[] = [];
 
+  routeAgent(agent: AgentRef, role: Role, verification?: Level): AgentRef {
+    if (agent.model !== AUTOMATIQUE && agent.model !== DEFAUT_OUTIL) return agent;
+    const { model: choixDeX, ...ref } = agent;
+    if (choixDeX === DEFAUT_OUTIL || !["claude", "codex"].includes(agent.tool)) return ref;
+    const { raison, ...choice } = choisir({
+      role, verification, echecs: 0, outil: agent.tool, modeles: this.opt.modeles?.(),
+      quotas: this.state.quotas, choixDeX, maintenant: new Date(),
+    });
+    return { ...ref, ...choice, routingReason: raison, automatic: true };
+  }
+
+  routeContract(c: Contract): Contract {
+    return { ...c, agent: this.routeAgent(c.agent, "work", c.verification),
+      ...(c.reviewer ? { reviewer: this.routeAgent(c.reviewer, "review", c.verification) } : {}) };
+  }
+
   /** X écrit à Atlas. Il lit une copie du projet, sans les secrets, et répond ou propose un plan. */
   async askAtlas(actor: Actor, text: string, agent: AgentRef, tools: ToolInfo[] = [], asked: Asked = {}): Promise<string> {
     this.userOnly(actor);
     if (text.trim() === "") throw this.refuse("incomplete");
     const code = this.atlasRefusal(agent);
     if (code) throw this.refuse(code);
-    this.atlasTools = tools;
+    this.atlasTools = tools.length ? tools : [{ tool: agent.tool, label: agent.tool, ...(agent.model !== undefined ? { model: agent.model } : {}) }];
+    agent = this.routeAgent(agent, "plan");
     const dir = this.workspace("ATLAS");
     fs.rmSync(dir, { recursive: true, force: true });
     // Cette copie est refaite à chaque question : pas besoin de points de retour.
@@ -266,7 +286,9 @@ export class Engine {
     const open = this.state.plans.find((p) => !p.decided);
     const problem = this.planProblem();
     // Une conversation appartient à un outil. En changeant d'outil, Atlas repart avec les derniers messages.
-    const session = this.state.atlasSession?.tool === agent.tool ? this.state.atlasSession.id : undefined;
+    const previous = this.state.atlasSession;
+    const sameChoice = previous?.automatic === agent.automatic && previous?.model === agent.model && previous?.effort === agent.effort;
+    const session = previous?.tool === agent.tool && ((!previous.automatic && !agent.automatic) || sameChoice) ? previous.id : undefined;
     const past = this.recentChat();
     const { to, files = [], targets } = asked;
     const safe = redact(text);
@@ -281,15 +303,15 @@ export class Engine {
       ...(Object.values(this.state.tasks).some((t) => t.acceptedVersion > 0) ? { situation: situation(this.state, this.followed()) } : {}),
       ...(session ? { session } : past.length ? { history: past } : {}),
     };
-    const notes = this.notes(agent.name);
+    const notes = this.notes(agent.name, safe);
     if (notes) ctx.notes = notes;
     return this.start(actor, ctx, this.opt.adapters[agent.tool]!, 0, { ok: false, detail: "" });
   }
 
   /** Mission et mémoire du projet, ajoutées à la demande. Elles ne changent aucun droit. */
-  private notes(agent: string): string {
+  private notes(agent: string, sujet?: string): string {
     let memory = "";
-    try { memory = forPrompt(this.memory().lire().entrees, 2000); } catch { /* mémoire illisible : l'agent travaille sans elle */ }
+    try { memory = forPrompt(this.memory().lire().entrees, 2000, sujet); } catch { /* mémoire illisible : l'agent travaille sans elle */ }
     return [this.opt.mission?.(agent), memory].filter(Boolean).join("\n\n");
   }
 
@@ -315,6 +337,7 @@ export class Engine {
       tasks = said?.to
         ? made.tasks.map((t) => ({ ...t, contract: defaultReviewer(readTeam(this.opt.dataDir, this.atlasTools), this.opt.assign?.(said.to, t.contract) ?? t.contract) }))
         : assignDefaultRole(made.tasks, this.opt.dataDir, run.agent, this.atlasTools);
+      tasks = tasks.map((t) => ({ ...t, contract: this.routeContract(t.contract) }));
     } catch (e) {
       if (e instanceof Refused && e.code === "team") {
         throw new Refused(e.code, `${e.message} Vérifie ses droits et son outil dans Équipe, ou adresse ta demande à un autre rôle de travail.`);
@@ -345,7 +368,17 @@ export class Engine {
   /** X modifie une tâche du plan avant de l'accepter. L'ancienne version reste dans le journal. */
   editPlanTask(actor: Actor, planId: string, taskId: string, change: TaskChange, tools: ToolInfo[]) {
     this.userOnly(actor);
-    this.savePlan(actor, planId, taskId, (tasks) => editPlan(tasks, taskId, change, tools, readTeam(this.opt.dataDir, tools)));
+    this.savePlan(actor, planId, taskId, (tasks) => editPlan(tasks, taskId, change, tools, readTeam(this.opt.dataDir, tools)).map((t) => {
+      if (t.taskId !== taskId) return t;
+      const before = tasks.find((old) => old.taskId === taskId)!.contract;
+      const c = t.contract;
+      const reroute = (a: AgentRef): AgentRef => {
+        if (!a.automatic || before.verification === c.verification) return a;
+        const { effort: _effort, routingReason: _reason, ...ref } = a;
+        return { ...ref, model: AUTOMATIQUE };
+      };
+      return { ...t, contract: this.routeContract({ ...c, agent: reroute(c.agent), ...(c.reviewer ? { reviewer: reroute(c.reviewer) } : {}) }) };
+    }));
   }
 
   removePlanTask(actor: Actor, planId: string, taskId: string) {
@@ -369,9 +402,11 @@ export class Engine {
       removed ? { taskId, to: "cancelled", reason: TEXTS.plan_removed } : undefined);
   }
 
-  acceptPlan(actor: Actor, planId: string) {
+  acceptPlan(actor: Actor, planId: string, versions?: Record<string, number>) {
     this.userOnly(actor);
     const p = this.openPlan(planId);
+    if (versions && (p.taskIds.some((id) => versions[id] !== this.task(id).contracts.length) ||
+        Object.keys(versions).length !== p.taskIds.length)) throw this.refuse("stale");
     for (const id of p.taskIds) if (this.task(id).state === "draft") this.acceptContract(actor, id, this.task(id).contracts.length);
     this.record("plan.decided", actor, { planId, decision: "accepted" });
   }
@@ -430,7 +465,7 @@ export class Engine {
     if (actor.kind === "agent") throw this.refuse("user_only");
     this.checkContract(contract);
     const taskId = "T" + (Object.keys(this.state.tasks).length + 1);
-    this.record("task.created", actor, { taskId, contract, reason: TEXTS.created });
+    this.record("task.created", actor, { taskId, contract: this.routeContract(contract), reason: TEXTS.created });
     return taskId;
   }
 
@@ -438,7 +473,7 @@ export class Engine {
     const t = this.task(taskId);
     if (["validated", "cancelled"].includes(t.state)) throw this.refuse("bad_state");
     this.checkContract(contract, taskId);
-    this.record("contract.proposed", actor, { taskId, contract, version: t.contracts.length + 1 });
+    this.record("contract.proposed", actor, { taskId, contract: this.routeContract(contract), version: t.contracts.length + 1 });
     return t.contracts.length;
   }
 
@@ -453,6 +488,47 @@ export class Engine {
   }
 
   // --- Lancement ------------------------------------------------------------
+
+  /** Calcule une proposition visible. Elle ne modifie ni le contrat ni le journal. */
+  retryRouting(taskId: string) {
+    const t = this.task(taskId), c = this.contract(t);
+    const role: "work" | "review" = t.state === "to_verify" ? "review" : "work";
+    const agent = role === "review" ? c.reviewer : c.agent;
+    if (!agent?.automatic || (role === "work" && !["failed", "interrupted"].includes(t.state)) ||
+        !t.acceptedVersion || t.acceptedVersion !== t.contracts.length || t.activeRun ||
+        this.launching.has(taskId) || this.checking.has(taskId) || this.restoring(taskId) || this.haunted().includes(taskId) ||
+        (role === "review" && !this.needsReview(t))) return;
+    if (this.events.some((e) => e.type === "contract.accepted" && e.data.taskId === taskId && e.data.routingRole === role)) return;
+    const last = Object.values(this.state.runs).findLast((r) => r.taskId === taskId && r.role === role && r.contractVersion === t.acceptedVersion);
+    const failed = last?.ended?.outcome === "failed" || (role === "work" && t.state === "failed" && t.reason.startsWith(TEXTS.review_failed));
+    if (!last || !failed) return;
+    const choice = choisir({ role, verification: c.verification, echecs: 1, outil: agent.tool,
+      modeles: this.opt.modeles?.(), quotas: this.state.quotas, choixDeX: AUTOMATIQUE, maintenant: new Date(), precedent: agent });
+    if (choice.model === agent.model && choice.effort === agent.effort) return;
+    const { model: _model, effort: _effort, ...ref } = agent;
+    const next = { ...ref, ...(choice.model ? { model: choice.model } : {}), ...(choice.effort ? { effort: choice.effort } : {}), routingReason: choice.raison };
+    const token = createHash("sha256").update(JSON.stringify([last.id, t.acceptedVersion, role, next])).digest("hex");
+    return { token, role, agent: next };
+  }
+
+  /** Les confirmations portent sur le contrat et le choix affichés à X. */
+  routingToken(taskId: string, contract: Contract): string {
+    const t = this.task(taskId);
+    return createHash("sha256").update(JSON.stringify([taskId, t.contracts.length, t.state, contract])).digest("hex");
+  }
+
+  acceptRoutingRetry(actor: Actor, taskId: string, token: string) {
+    this.userOnly(actor);
+    const next = this.retryRouting(taskId);
+    if (!next || token !== next.token) throw this.refuse("stale");
+    const t = this.task(taskId), c = this.contract(t);
+    const routingContract = next.role === "review" ? { ...c, reviewer: next.agent } : { ...c, agent: next.agent };
+    this.record("contract.accepted", actor, { taskId, version: t.acceptedVersion + 1, routingContract, routingRole: next.role },
+      next.role === "work" ? { taskId, to: "ready", reason: TEXTS.accepted } : undefined);
+    if (next.role === "review") this.verify(taskId);
+    return next.role;
+  }
+
 
   async launch(actor: Actor, taskId: string, role: "work" | "review" = "work", retry?: true): Promise<string> {
     const t = this.task(taskId);
@@ -475,7 +551,10 @@ export class Engine {
       if (contract.protection === "isolated" && safe.ok !== true) throw this.refuseLaunch(actor, t, "protection", safe.detail);
       const past = Object.values(this.state.runs).filter((r) => r.taskId === taskId && r.role === role);
       // Reprendre la conversation seulement après une coupure. Une correction repart avec une consigne courte.
-      const resume = role === "work" && ["paused", "interrupted"].includes(t.state) && past.at(-1)?.agent.tool === agent.tool && past.at(-1)?.agent.name === agent.name;
+      const previous = past.at(-1)?.agent;
+      const sameChoice = previous?.automatic === agent.automatic && previous?.model === agent.model && previous?.effort === agent.effort;
+      const resume = role === "work" && ["paused", "interrupted"].includes(t.state) && previous?.tool === agent.tool &&
+        previous.name === agent.name && ((!previous.automatic && !agent.automatic) || sameChoice);
       const session = resume ? t.sessions[role] : undefined;
       const notes = role === "work" ? (t.unread ?? []).map((n) => n.text) : [];
       const ctx: LaunchContext = {
@@ -502,7 +581,7 @@ export class Engine {
         ...(role === "work" && t.handover && t.handover.status !== "proposed" ? { handover: t.handover } : {}),
         ...(goal ? { goal } : {}), ...(ctx.handoffs ? { handoffs: ctx.handoffs } : {}), ...(ctx.diff !== undefined ? { diff: ctx.diff } : {}),
       });
-      const known = this.notes(agent.name);
+      const known = this.notes(agent.name, [contract.objective, ...contract.scope].join("\n"));
       if (known) ctx.briefing += `\n\n${known}`;
       ctx.briefing = withAttachments(ctx.briefing, dir, filesForTask(this.events, taskId), this.opt.projectDir);
       return this.start(actor, ctx, adapter, t.acceptedVersion, safe, undefined, retry);
@@ -529,7 +608,8 @@ export class Engine {
       // Recalculé après chaque lancement : une tâche partie peut en retenir une autre.
       const next: Launch | undefined = nextLaunches(this.state, this.followed()).find((n) => {
         const t = this.task(n.taskId);
-        return !tried.has(n.taskId) && (t.lastRefusal !== "team_rights" || !this.teamRefusal(t, n.role));
+        return !tried.has(n.taskId) && (t.lastRefusal !== "team_rights" || !this.teamRefusal(t, n.role)) &&
+          !(n.retry && this.retryRouting(t.id));
       });
       if (!next) break;
       tried.add(next.taskId);
@@ -628,10 +708,12 @@ export class Engine {
     const runId = randomUUID();
     const command = adapter.command();
     const extra = adapter.extra(ctx);
+    const quota = quotaUtilise(this.state.quotas, agent.tool, new Date());
+    const quotaWarning = agent.automatic && quota >= 85 ? `Attention, quota à ${quota} % pour ${agent.tool}.` : undefined;
     fs.writeFileSync(this.runFile(runId), JSON.stringify(snapshot(dir)), { flush: true });
 
     this.record("run.starting", actor,
-      { runId, taskId, role, agent, contractVersion, protectionVerified: safe.ok, ...(safe.detail ? { protectionDetail: safe.detail.slice(0, 500) } : {}), ...(exchangeId ? { exchangeId } : {}), ...(retry ? { retry } : {}) },
+      { runId, taskId, role, agent, contractVersion, protectionVerified: safe.ok, ...(safe.detail ? { protectionDetail: safe.detail.slice(0, 500) } : {}), ...(exchangeId ? { exchangeId } : {}), ...(retry ? { retry } : {}), ...(quotaWarning ? { quotaWarning } : {}) },
       role === "work" ? { taskId, to: "running", reason: TEXTS.launched } : undefined);
 
     const born = Date.now();
@@ -735,7 +817,12 @@ export class Engine {
         const windows = (Array.isArray(m.windows) ? m.windows : [])
           .filter((w: any) => typeof w?.name === "string" && Number.isFinite(w.usedPercent) && typeof w.resetsAt === "string").slice(0, 5)
           .map((w: any) => ({ name: w.name, usedPercent: w.usedPercent, resetsAt: w.resetsAt }));
-        if (windows.length) this.record("quota.reported", me, { runId, taskId, tool: run.agent.tool, quota: { windows, at: new Date().toISOString() } });
+        if (windows.length) {
+          const tool = run.agent.tool, now = new Date(), quota = { windows, at: now.toISOString() };
+          const used = quotaUtilise({ [tool]: quota }, tool, now);
+          const warning = run.agent.automatic && used >= 85 && quotaUtilise(this.state.quotas, tool, now) < 85 ? `Attention, quota à ${used} % pour ${tool}.` : undefined;
+          this.record("quota.reported", me, { runId, taskId, tool, quota, ...(warning ? { warning } : {}) });
+        }
         return;
       }
       case "plan":
@@ -964,11 +1051,12 @@ export class Engine {
       return void this.record("exchange.held", ENGINE, { exchangeId: x.id, runId: x.runId, taskId });
     }
     const contract = this.task(taskId).contracts[parent.contractVersion - 1]!;
-    const agent = as === "arbiter" ? this.opt.arbiter?.(parent.agent) : this.opt.colleagues?.(contract, parent.agent).helpers.find((h) => h.name === x.to)?.agent;
+    const chosen = as === "arbiter" ? this.opt.arbiter?.(parent.agent) : this.opt.colleagues?.(contract, parent.agent).helpers.find((h) => h.name === x.to)?.agent;
+    const agent = chosen && this.routeAgent(chosen, as === "arbiter" ? "plan" : "reply", contract.verification);
     const adapter = agent && Object.hasOwn(this.opt.adapters, agent.tool) ? this.opt.adapters[agent.tool] : undefined;
     const isolated = contract.protection === "isolated";
     // Un essai ne vaut que pour l'agent exact qui l'a passé. X a pu changer son outil entre-temps.
-    const key = JSON.stringify([agent?.name, agent?.tool, agent?.model]), safe = tested?.key === key ? tested : undefined;
+    const key = JSON.stringify([agent?.name, agent?.tool, agent?.model, agent?.effort]), safe = tested?.key === key ? tested : undefined;
     const refusal = this.talkRefusal(taskId) ?? (!adapter ? "no_adapter" : isolated && safe && safe.ok !== true ? "protection" : null);
     if (!refusal && isolated && !safe) {
       // Le collègue doit avoir la même protection que la tâche. L'essai prend du temps : X a pu répondre entre-temps.
@@ -984,7 +1072,7 @@ export class Engine {
       return;
     }
     const remark = this.task(taskId).evidence.filter((e) => e.kind === "review").at(-1);
-    const notes = this.notes(agent!.name);
+    const notes = this.notes(agent!.name, [contract.objective, ...contract.scope].join("\n"));
     const ctx: LaunchContext = {
       taskId, role: "reply", agent: agent!, contract, workspace: this.workspace(taskId), done: [], comments: [],
       replyTo: { as, from: x.from, to: x.to },
@@ -1143,12 +1231,22 @@ export class Engine {
   }
 
   /** X confie la suite à l'agent proposé, avec le même périmètre et les mêmes droits. */
-  acceptHandover(actor: Actor, taskId: string, id: string) {
-    const h = this.proposedHandover(actor, taskId, id), c = this.contract(this.task(taskId));
+  handoverRouting(taskId: string, id: string) {
+    const c = this.contract(this.task(taskId)), h = this.task(taskId).handover;
+    if (h?.status !== "proposed" || h.id !== id) return;
     const next = this.opt.colleagues?.(c, c.agent).successors.find((s) => s.name === h.to);
+    if (!next) return;
+    const contract = this.routeContract({ ...c, agent: next.contract.agent });
+    return { contract, token: this.routingToken(taskId, contract) };
+  }
+
+  acceptHandover(actor: Actor, taskId: string, id: string, token?: string) {
+    const h = this.proposedHandover(actor, taskId, id);
+    const next = this.handoverRouting(taskId, id);
     if (!next) throw new Refused("no_adapter", `${h.to} n'est plus disponible`);
+    if ((token !== undefined || next.contract.agent.automatic) && next.token !== token) throw this.refuse("stale");
     // Un seul événement accepte le contrat et la passation : une coupure ne peut pas perdre la note.
-    this.reassign(actor, taskId, { ...c, agent: next.contract.agent }, true);
+    this.reassign(actor, taskId, next.contract, true);
   }
 
   refuseHandover(actor: Actor, taskId: string, id: string) {
@@ -1722,7 +1820,7 @@ export class Engine {
   memoryView() { return { vue: this.memory().lire(), propositions: this.state.memory }; }
 
   addMemory(actor: Actor, version: string, input: SaisieMemoire) { this.userOnly(actor); return this.remembered(this.memory().ajouter(version, input)); }
-  fixMemory(actor: Actor, version: string, id: string, input: SaisieMemoire) { this.userOnly(actor); return this.remembered(this.memory().corriger(version, id, input)); }
+  fixMemory(actor: Actor, version: string, id: string, input: CorrectionMemoire) { this.userOnly(actor); return this.remembered(this.memory().corriger(version, id, input)); }
   dropMemory(actor: Actor, version: string, id: string) { this.userOnly(actor); return this.remembered(this.memory().supprimer(version, id)); }
 
   acceptMemory(actor: Actor, version: string, id: string) {

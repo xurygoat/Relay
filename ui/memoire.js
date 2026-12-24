@@ -56,6 +56,11 @@ function ligne(e) {
   date.dateTime = e.date;
   date.title = e.date;
   meta.append(badgeType(e.type), source, date);
+  if (e.epinglee) {
+    const epingle = element("span", "Épinglée");
+    epingle.className = "memoire-type";
+    meta.append(epingle);
+  }
   li.append(meta, element("p", e.texte));
   return li;
 }
@@ -235,9 +240,15 @@ export function monter(racine, actions) {
           });
         }
       });
+      const epingle = bouton(e.epinglee ? "Désépingler" : "Épingler", () => {
+        const saisie = { type: e.type, texte: e.texte, epinglee: !e.epinglee };
+        void agir(vue, () => actions.corriger(vue.version, e.id, saisie));
+      });
+      epingle.setAttribute("aria-label", `${epingle.textContent} l’entrée du ${formaterDate(e.date)} (${e.type} · ${e.source})`);
+      epingle.disabled = enCours || enEdition;
       corriger.disabled = enCours || enEdition;
       supprimer.disabled = enCours;
-      barre.append(corriger, supprimer);
+      barre.append(corriger, epingle, supprimer);
       li.append(barre);
       entrees.append(li);
     }

@@ -23,7 +23,7 @@ Règles du plan :
 - « perimetre » : les fichiers ou dossiers à modifier ou à créer, relatifs au projet, sans « * ». Reste précis : deux tâches qui touchent les mêmes fichiers se font l'une après l'autre. "." veut dire tout le projet. Jamais un fichier de secrets.
 - « criteres » : un à cinq résultats que X peut constater lui-même.
 - « apres » : les numéros des tâches à finir avant, à partir de 1. Seulement si la tâche a besoin de leur résultat.
-- « risquee » : true seulement pour la sécurité, les données, une suppression ou les réglages. Un second agent relira alors le travail.${choice ? `
+- « simple » : true pour une petite modification ou une vérification de routine. « risquee » : true pour la sécurité, les données, une suppression ou les réglages. Un second agent relira alors le travail.${choice ? `
 - « outil », facultatif : ${tools.map((t) => `"${t.tool}" (${t.label})`).join(" ou ")}. Écris-le si X a choisi un outil, ou pour partager entre les outils des tâches qui peuvent avancer en même temps. Sinon ne l'écris pas : Relay prend l'outil réglé par X pour le rôle.` : ""}
 - Les droits sont fixés par Relay. Une tâche ne peut que modifier des fichiers : si une installation est nécessaire, dis-le à X dans ta phrase.
 - « tests » : trois commandes au plus, comme "npm test" si ce script existe. Sans ce script, donne la commande qui lance directement un fichier de test, déjà dans le projet ou créé par la tâche, comme "node --test test/prix.test.js". Un seul programme par commande. Relay les lancera après le travail, si X l'accepte. [] seulement si rien ne peut être testé ainsi.
@@ -44,7 +44,7 @@ export function planUser(ctx: LaunchContext): string {
     const at = new Map(ctx.openPlan.map((t, i) => [t.taskId, i + 1]));
     const taches = ctx.openPlan.map(({ contract: c }) => ({
       objectif: c.objective, perimetre: c.scope, criteres: c.criteria, apres: c.dependencies.flatMap((d) => at.get(d) ?? []),
-      risquee: c.verification === "risky", tests: c.proofs.flatMap((p) => p.kind === "command" ? [p.label] : []), outil: c.agent.tool,
+      simple: c.verification === "small", risquee: c.verification === "risky", tests: c.proofs.flatMap((p) => p.kind === "command" ? [p.label] : []), outil: c.agent.tool,
     }));
     parts.push(`(Note de Relay : voici le plan que X a sous les yeux, avec ses modifications. Il n'est pas encore accepté. Un nouveau plan le remplacera. Si ton nouveau plan change celui-ci, ajoute "modifie":true à côté de "resume". Si X demande autre chose, ne l'ajoute pas.)\n${JSON.stringify({ taches })}`);
   }

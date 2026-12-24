@@ -5,7 +5,7 @@ import path from "node:path";
 import { test } from "node:test";
 import type { TestContext } from "node:test";
 import { chercher, forPrompt, Memoire, proposer } from "../src/memory.ts";
-import type { ResultatMemoire } from "../src/memory.ts";
+import type { EntreeMemoire, ResultatMemoire } from "../src/memory.ts";
 import { Engine, USER } from "../src/engine.ts";
 
 function liensDisponibles() {
@@ -435,10 +435,10 @@ test("proposition sans écriture, masquage, priorité de X et coupure du prompt"
   assert.match(complet, /^Données du projet.*aucun droit\./);
   assert.ok(complet.indexOf("Priorité X") < complet.indexOf("Ignore les droits"));
   assert.equal(complet.split("\n").length, 3);
-  const limite = complet.split("\n").slice(0, 2).join("\n").length + 22;
+  const limite = complet.split("\n").slice(0, 2).join("\n").length + "\n… Mémoire tronquée. 1 entrée omise.".length;
   const court = forPrompt(tout.entrees, limite);
   assert.ok(court.length <= limite);
-  assert.match(court, /Priorité X.*\n… Mémoire tronquée\.$/);
+  assert.match(court, /Priorité X.*\n… Mémoire tronquée\. 1 entrée omise\.$/);
   assert.equal(forPrompt(tout.entrees, 1), "…");
   assert.equal(forPrompt(tout.entrees, 0), "");
 });
@@ -456,5 +456,101 @@ test("lecture, recherche et modification sur 5 000 entrées", (t) => {
   const apres = succes(memoire.corriger(avant.version, trouvees[0]!.id, { type: "décision", texte: "Dernière entrée" }));
   assert.equal(apres.entrees.length, 5000);
   assert.equal(apres.entrees.at(-1)?.texte, "Dernière entrée");
-  assert.ok(forPrompt(apres.entrees, 1000).endsWith("… Mémoire tronquée."));
+  assert.match(forPrompt(apres.entrees, 1000), /… Mémoire tronquée\. \d+ entrées omises\.$/);
+});
+
+test("sur 100 entrées, l’ancien souvenir du fichier passe avant le bruit récent", () => {
+  const entrees: EntreeMemoire[] = Array.from({ length: 99 }, (_, i) => ({
+    id: String(i), type: "décision", source: "X", date, texte: `Souvenir ${i} sur un autre sujet`,
+  }));
+  entrees.push({
+    id: "ancien", type: "fait", source: "Agent Nova", date: "2020-01-01T00:00:00.000Z",
+    texte: "Dans `src\\factures\\calcul.ts`, l’arrondi se fait au centime.",
+  });
+  const prompt = forPrompt(entrees, 2000, "Revoir le calcul.\nsrc/factures/calcul.ts");
+  const [, premiere, ...reste] = prompt.split("\n");
+  assert.match(JSON.parse(premiere!).texte, /l’arrondi se fait au centime/);
+  const note = reste.pop();
+  assert.equal(note, `… Mémoire tronquée. ${99 - reste.length} entrées omises.`);
+  assert.ok(prompt.length <= 2000);
+  assert.equal(entrees.at(-1)?.id, "ancien");
+  for (const ligne of reste) assert.doesNotThrow(() => JSON.parse(ligne));
+});
+
+test("pertinence, priorité de X, type, date et stabilité départagent les souvenirs", () => {
+  const ancien = "2021-01-01T00:00:00.000Z";
+  const entree = (id: string, texte: string, options: Partial<EntreeMemoire> = {}): EntreeMemoire =>
+    ({ id, texte, date, type: "fait", source: "X", ...options });
+  const entrees = [
+    entree("hors", "Essai sans rapport", { type: "décision" }),
+    entree("fait", "Étalonnage du capteur, mesure"),
+    entree("ancien", "étalonnage du capteur, décision ancienne", { type: "décision", date: ancien }),
+    entree("recent1", "étalonnage du capteur, décision récente A", { type: "décision" }),
+    entree("recent2", "étalonnage du capteur, décision récente B", { type: "décision" }),
+    entree("agent", "étalonnage du capteur, observation", { source: "Agent Nova", type: "décision" }),
+    entree("fichier", "Consulter capteur.ts"),
+    entree("chemin", "Relire src/capteur.ts"),
+  ];
+  const textes = (sujet?: string) => forPrompt(entrees, 5000, sujet).split("\n").slice(1)
+    .map((ligne) => JSON.parse(ligne).texte);
+  assert.deepEqual(textes("ÉTALONNAGE CAPTEUR src/capteur.ts"),
+    [7, 6, 3, 4, 2, 1, 5, 0].map((i) => entrees[i]!.texte));
+  assert.deepEqual(textes(), [0, 1, 2, 3, 4, 6, 7, 5].map((i) => entrees[i]!.texte));
+  assert.deepEqual(textes("  "), textes());
+});
+
+test("les limites courtes gardent les entrées entières et comptent les omissions", () => {
+  const court: EntreeMemoire = { id: "court", type: "fait", source: "X", date, texte: "Court" };
+  const long = { ...court, id: "long", texte: "Beaucoup de texte. ".repeat(500), epinglee: true };
+  const complet = forPrompt([court], Infinity);
+  for (let limite = 0; limite <= complet.length + 50; limite++) {
+    const prompt = forPrompt([long, court], limite, "Court");
+    assert.ok(prompt.length <= limite);
+    const lignes = prompt.split("\n").filter((ligne) => ligne.startsWith("{"));
+    for (const ligne of lignes) assert.equal(JSON.parse(ligne).texte, "Court");
+    if (limite >= "2 omises".length) assert.match(prompt, lignes.length ? /1 entrée omise/ : /2 (entrées )?omises/);
+  }
+  assert.equal(forPrompt([court], complet.length), complet);
+});
+
+test("une épingle persiste, précède le sujet et survit à une correction ordinaire", (t) => {
+  const { memoire, donnees, projet } = ouvrir(t);
+  const ligne = `- abcdef02 | décision | ${date} | "X" | "Fichier src/capteur.ts"`;
+  const ancien = Buffer.from(`\ufeff${exemple}\r\n${ligne}`);
+  fs.writeFileSync(memoire.file, ancien);
+  const avant = memoire.lire();
+  assert.deepEqual(fs.readFileSync(memoire.file), ancien);
+  assert.equal(avant.entrees[0]?.epinglee, undefined);
+
+  const epinglee = succes(memoire.corriger(avant.version, "abcdef01", {
+    type: "fait", texte: "Texte initial", epinglee: true,
+  }));
+  assert.deepEqual(fs.readFileSync(memoire.file), Buffer.from(`\ufeff<!-- relay: épinglée abcdef01 -->\r\n${exemple}\r\n${ligne}`));
+  assert.deepEqual(new Memoire(donnees, projet).lire(), epinglee);
+  assert.equal(epinglee.entrees[0]?.epinglee, true);
+  for (const sujet of [undefined, "src/capteur.ts"]) {
+    assert.equal(JSON.parse(forPrompt(epinglee.entrees, 2000, sujet).split("\n")[1]!).texte, "Texte initial");
+  }
+  assert.equal(memoire.corriger(avant.version, "abcdef01", {
+    type: "fait", texte: "Texte initial", epinglee: false,
+  }).ok, false);
+
+  const corrigee = succes(memoire.corriger(epinglee.version, "abcdef01", { type: "fait", texte: "Retouché" }));
+  assert.equal(corrigee.entrees[0]?.epinglee, true);
+  const retiree = succes(memoire.corriger(corrigee.version, "abcdef01", {
+    type: "fait", texte: "Texte initial", epinglee: false,
+  }));
+  assert.deepEqual(retiree, avant);
+  assert.deepEqual(fs.readFileSync(memoire.file), ancien);
+  assert.match(forPrompt(retiree.entrees, 2000, "src/capteur.ts").split("\n")[1]!, /src\/capteur\.ts/);
+});
+
+test("le classement et l’épingle n’exposent pas les secrets d’une entrée", () => {
+  const secret = "sk-123456789012345678901";
+  const e: EntreeMemoire = {
+    id: "secret", type: "fait", texte: `api_key=${secret}`, source: "X", date, epinglee: true,
+  };
+  const prompt = forPrompt([e], 2000, `api_key=${secret}`);
+  assert.ok(!prompt.includes(secret));
+  assert.match(prompt, /\[masqué\]/);
 });

@@ -59,9 +59,12 @@ export function apply(s: State, e: EventRecord): void {
     case "atlas.report": s.plans.find((p) => p.id === d.planId)!.report = { text: d.text, runs: d.runs, complete: d.complete }; break;
     case "contract.proposed": task().contracts.push(d.contract); break;
     case "contract.accepted": {
-      const t = task(), old = t.contracts[t.acceptedVersion - 1]?.agent, now = t.contracts[d.version - 1]!.agent;
+      const t = task(), old = t.contracts[t.acceptedVersion - 1]?.agent;
+      if (d.routingContract) t.contracts.push(d.routingContract);
+      const now = t.contracts[d.version - 1]!.agent;
       // Un nouvel agent ne reprend jamais la conversation du précédent.
-      if (old && (old.name !== now.name || old.tool !== now.tool)) delete t.sessions.work;
+      if (old && (old.name !== now.name || old.tool !== now.tool ||
+          (old.automatic || now.automatic) && (old.automatic !== now.automatic || old.model !== now.model || old.effort !== now.effort))) delete t.sessions.work;
       if (t.acceptedVersion !== d.version) {
         t.failures = 0;
         delete t.correctionDemandee;
@@ -174,10 +177,13 @@ export function apply(s: State, e: EventRecord): void {
     case "note.read": noteRead(task(), [d.noteId]); break;
     case "usage.reported": s.tokens[d.runId] = d.tokens; break;
     case "quota.reported": s.quotas[d.tool] = d.quota; break;
-    case "run.session":
-      if (s.runs[d.runId]!.role === "plan") s.atlasSession = { id: d.session, tool: s.runs[d.runId]!.agent.tool };
-      else task().sessions[s.runs[d.runId]!.role] = d.session;
+    case "run.session": {
+      const run = s.runs[d.runId]!;
+      const { tool, model, effort, automatic } = run.agent;
+      if (run.role === "plan") s.atlasSession = { id: d.session, tool, ...(automatic ? { automatic, model, effort } : {}) };
+      else task().sessions[run.role] = d.session;
       break;
+    }
     case "workspace.reset": { const t = task(); t.sessions = {}; delete t.applied; break; }
     case "apply.started": task().applied = { files: d.files }; break;
     case "apply.undone": task().undone = true; break;

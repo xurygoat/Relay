@@ -1,7 +1,7 @@
 #tabs{display:flex;flex-direction:column;gap:2px;padding:10px 12px;overflow:auto;border-top:1px solid var(--sep);border-right:1px solid var(--sep)}
 #tabs button{display:flex;align-items:center;gap:12px;flex:none;min-height:36px;text-align:left;border:0;border-left:3px solid transparent;background:none;color:var(--soft);padding:6px 10px}
 #tabs button:hover{background:var(--hover)}#tabs button[aria-selected=true]{color:var(--text);background:var(--select);border-left-color:var(--accent);font-weight:600}
-#o-discussion{--icone:var(--i-discussion)}#o-suivi{--icone:var(--i-suivi)}#o-fichiers{--icone:var(--i-fichiers)}#o-journal{--icone:var(--i-journal)}#o-memoire{--icone:var(--i-memoire)}#o-equipe{--icone:var(--i-equipe)}#o-mesures{--icone:var(--i-mesures)}#o-terminal{--icone:var(--i-terminal)}
+#o-discussion{--icone:var(--i-discussion)}#o-suivi{--icone:var(--i-suivi)}#o-fichiers{--icone:var(--i-fichiers)}#o-journal{--icone:var(--i-journal)}#o-replay{--icone:var(--i-replay)}#o-memoire{--icone:var(--i-memoire)}#o-equipe{--icone:var(--i-equipe)}#o-mesures{--icone:var(--i-mesures)}#o-bilan{--icone:var(--i-bilan)}#o-terminal{--icone:var(--i-terminal)}
 #p-discussion{flex:1;min-height:0;display:flex;flex-direction:column}
 .panneau{flex:1;min-height:0;overflow:auto;padding:22px 28px}
 .panneau :is(li,form,fieldset,section,div,details,span){border-color:var(--sep)}

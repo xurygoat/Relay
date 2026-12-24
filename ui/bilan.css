@@ -1,0 +1,4 @@
+.bilan{max-width:none}
+.bilan .relay-mesures-sections{grid-template-columns:repeat(auto-fill,minmax(min(100%,24rem),1fr));align-items:start}
+.bilan .relay-mesures-sections>:is(.relay-mesures-sections,h3){grid-column:1/-1}
+.bilan dl{grid-template-columns:minmax(0,3fr) minmax(0,2fr)}

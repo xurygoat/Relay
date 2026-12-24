@@ -1,8 +1,17 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { createInterface } from "node:readline";
+import type { Effort } from "./types.ts";
 
-export interface CodexModel { model: string; label: string }
+export interface CodexModel {
+  model: string;
+  label: string;
+  isDefault?: true;
+  efforts?: Effort[];
+  defaultEffort?: Effort;
+}
+
+const isEffort = (value: unknown): value is Effort => value === "low" || value === "medium" || value === "high";
 
 type Request = (method: string, params: object) => Promise<unknown>;
 
@@ -24,7 +33,15 @@ export async function modelPages(request: Request): Promise<CodexModel[]> {
           typeof item.displayName !== "string" || !item.displayName.trim()) {
         throw new Error("Liste des modèles Codex illisible.");
       }
-      models.set(item.model, { model: item.model, label: item.displayName });
+      const efforts = Array.isArray(item.supportedReasoningEfforts)
+        ? [...new Set<unknown>(item.supportedReasoningEfforts.map((option: { reasoningEffort?: unknown } | null) => option?.reasoningEffort))].filter(isEffort)
+        : undefined;
+      models.set(item.model, {
+        model: item.model, label: item.displayName,
+        ...(item.isDefault === true ? { isDefault: true } : {}),
+        ...(efforts ? { efforts } : {}),
+        ...(isEffort(item.defaultReasoningEffort) ? { defaultEffort: item.defaultReasoningEffort } : {}),
+      });
     }
     cursor = page.nextCursor;
     if (cursor !== null) cursors.add(cursor);

@@ -1,5 +1,6 @@
 import { agir, destination, ecouter, etatDesOutils, voir } from "./pont.js";
 import { planUi } from "./plan.js";
+import { modelLabel, retryControls, routingNote } from "./choix-modele.js";
 import { panneaux } from "./panneaux.js";
 import { changesUi, pointsUi } from "./points.js";
 import { commitUi } from "./commit.js";
@@ -232,7 +233,7 @@ function tools() {
   const s = view.settings;
   if (!s) return;
   put("tool", s.tools, () => s.tools.map((t) => el("option", { value: t, textContent: NAMES[t] ?? t })));
-  put("model", s.models, () => s.models.map((m) => el("option", { value: m, textContent: m[0].toUpperCase() + m.slice(1) })));
+  put("model", s.models, () => s.models.map((m) => el("option", { value: m, textContent: m === "auto" ? modelLabel(m) : m[0].toUpperCase() + m.slice(1) })));
   $("tool").value = s.tool; $("model").value = s.model; $("model").hidden = s.tool !== "claude";
   const ready = (t) => s.tools.includes(t) && status[t] !== false;
   const lost = { claude: "Claude Code n'est pas connecté. Ouvre un terminal, tape claude et connecte-toi, puis rouvre Relay.", codex: "Codex n'est pas connecté. Ouvre un terminal, tape codex login, puis rouvre Relay." };
@@ -318,7 +319,8 @@ function passCard(t) {
   const h = t.handover, id = { task: t.id, handover: h.id };
   return el("div", { className: "card" }, el("h3", { textContent: `${h.from} propose de confier ${t.id} à ${h.to}` }), el("p", { className: "intent", textContent: h.text }),
     el("p", { className: "muted", textContent: "Le périmètre et les droits ne changent pas." }),
-    !view.paused && el("div", { className: "row" }, button(`Confier à ${h.to}`, "handoverAccept", id, "main-action"), button(`Garder ${h.from}`, "handoverRefuse", id)));
+    h.agent && routingNote(el, h.agent, NAMES),
+    !view.paused && el("div", { className: "row" }, button(`Confier à ${h.to}`, "handoverAccept", { ...id, token: h.token }, "main-action"), button(`Garder ${h.from}`, "handoverRefuse", id)));
 }
 /** Action proposée par Atlas : le texte vient du moteur, et rien n'est fait avant le clic. */
 function intentCard(c) {
@@ -385,6 +387,7 @@ function taskCard(t) {
     t.commit && el("p", { className: "muted", textContent: `Enregistrée dans Git, commit ${t.commit}.` }),
     t.halfWritten && el("p", { className: "alert", textContent: "L'écriture dans ton projet a été coupée. Ouvre les changements et approuve encore pour la terminer." }),
     t.outside.length > 0 && !t.active && el("div", {}, el("p", { className: "alert", textContent: `L'agent voulait aussi modifier : ${t.outside.join(", ")}` }), button("Autoriser et relancer", "widen", id)),
+    retryControls(el, button, t, NAMES, view.paused),
     b.length > 0 && el("div", { className: "row" }, ...b));
 }
 
@@ -413,8 +416,8 @@ function footer(v) {
   put("footer", [usage, q, ram], () => [
     ...(q.length ? q.map((w) => el("span", { className: "quota", title: w.title }, `${w.label} : ${w.used == null ? "inconnu" : `${w.used} % utilisés`}`,
       w.used != null && el("progress", { max: 100, value: w.used, "aria-hidden": "true" }))) : [el("span", { textContent: "Quotas : non disponibles avant le premier lancement" })]),
-    ...usage.map((p) => el("span", { textContent: p })),
-    el("button", { type: "button", className: "link", textContent: "Changer le plafond", on: changeCap }),
+    el("span", { textContent: usage[0] }),
+    el("span", { className: "plafond" }, usage[1], el("button", { type: "button", className: "link", textContent: "Changer le plafond", on: changeCap })),
     el("span", { className: "ram", textContent: ram, title: memory ? `Relevé à ${time(memory.at)}` : "Disponible sous Windows" }),
   ]);
 }

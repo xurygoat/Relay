@@ -358,12 +358,14 @@ const CARD = "seul un clic de X vaut accord";
 const EXCHANGE = "X répond aux agents seulement avec les boutons de leur discussion";
 const TERMINAL = "le terminal appartient à X";
 export const EXCLUDED: Readonly<Record<string, string>> = {
+  acceptRoutingRetry: "X confirme le modèle et l’effort affichés sur la carte du nouvel essai",
+  teamAssignPreview: "lecture seule, le choix et son jeton servent à la confirmation dans Équipe",
   commitPreview: "lecture seule, la carte du commit montre déjà cet aperçu",
   confirmCard: CARD, refuseCard: CARD,
   exchangeAllow: EXCHANGE, exchangeAnswer: EXCHANGE, exchangeCap: EXCHANGE, exchangeStop: EXCHANGE, handoverAccept: EXCHANGE, handoverRefuse: EXCHANGE,
   runCheckWithoutIsolation: "X seul peut lancer un test hors de l'isolation",
   tell: "X écrit lui-même à l'agent, sans passer par Atlas",
-  points: "lecture seule, les points sont déjà donnés à Atlas", memory: READ, timeline: READ, history: READ, measures: READ,
+  points: "lecture seule, les points sont déjà donnés à Atlas", memory: READ, timeline: READ, history: READ, measures: READ, bilan: READ, replay: READ,
   fileList: READ, fileFind: READ, fileSearch: READ, fileRead: READ,
   findChecks: "lecture seule, les tests trouvés sont déjà donnés à Atlas", terminalChanges: TERMINAL,
   terminalList: TERMINAL, terminalOpen: TERMINAL, terminalRead: TERMINAL, terminalSend: TERMINAL, terminalResize: TERMINAL, terminalClose: TERMINAL,

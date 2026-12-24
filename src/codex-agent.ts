@@ -251,7 +251,10 @@ async function run(m: Start) {
       lastText = "";
       const ended = new Promise<any>((r) => { turnDone = r; });
       // Sans environnement, Codex n'a ni terminal ni fichiers, même si un réglage plus haut n'était pas suivi.
-      turn = (await need("turn/start", { threadId: thread, input: [{ type: "text", text }], environments: [] })).turn.id;
+      turn = (await need("turn/start", {
+        threadId: thread, input: [{ type: "text", text }], environments: [],
+        ...(m.agent.effort ? { effort: m.agent.effort } : {}),
+      })).turn.id;
       for (const id of carried) send({ t: "noted", id });
       carried = [];
       running = true;

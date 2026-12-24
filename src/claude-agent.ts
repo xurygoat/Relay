@@ -88,6 +88,7 @@ async function talk(m: LaunchContext & { exe: string }, pipe: string, session?: 
     "--append-system-prompt", systemPrompt(m)];
   if (talk.length) args.push("--allowedTools", talk.map((t) => `mcp__relay__${t.name}`).join(","));
   if (m.agent.model) args.push("--model", m.agent.model);
+  if (m.agent.effort) args.push("--effort", m.agent.effort);
   if (session) args.push("--resume", session);
   const p = spawn(m.exe, args, { cwd: m.workspace, windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
   claude = p;

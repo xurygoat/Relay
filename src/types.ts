@@ -14,7 +14,16 @@ export type Level = "small" | "normal" | "risky";
 export type Protection = "standard" | "isolated";
 
 export interface Actor { kind: "user" | "atlas" | "agent" | "engine"; name: string }
-export interface AgentRef { name: string; tool: string; model?: string; teamRoleId?: string }
+export type Effort = "low" | "medium" | "high";
+export interface AgentRef {
+  name: string;
+  tool: string;
+  model?: string;
+  effort?: Effort;
+  routingReason?: string;
+  automatic?: true;
+  teamRoleId?: string;
+}
 
 /** Donnés par l'outil, dans ses propres catégories. */
 export interface Tokens { input: number; output: number; cacheRead: number; cacheWrite: number }
@@ -188,7 +197,7 @@ export interface State {
   /** Souvenirs proposés par les agents, en attente de X. */
   memory: EntreeMemoire[];
   atlasRun?: string;
-  atlasSession?: { id: string; tool: string };
+  atlasSession?: { id: string; tool: string; model?: string; effort?: Effort; automatic?: true };
 }
 
 /** Un changement d'état voyage dans le même enregistrement que sa cause : il n'y a pas d'entre-deux. */

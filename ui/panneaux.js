@@ -1,10 +1,12 @@
 // Onglets du milieu. Chaque écran est ouvert à la première visite et fermé quand X change de projet.
+import * as bilan from "./bilan.js";
 import * as equipe from "./equipe.js";
 import * as fichiers from "./fichiers.js";
 import * as journal from "./journal.js";
 import * as memoire from "./memoire.js";
 import * as mesures from "./mesures.js";
 import { ouvrirPanneau } from "./reglages.js";
+import * as replay from "./replay.js";
 import * as terminal from "./terminal.js";
 import * as timeline from "./timeline.js";
 
@@ -42,6 +44,9 @@ export function panneaux({ barre, main, agir, erreur, rafraichir, retenir = () =
       // Relu à chaque ouverture, jamais pendant la lecture.
       return { ouvrir: () => journal.monter(boite, { charger }) };
     }],
+    replay: ["Replay", (boite, appel) => ({
+      ouvrir: () => replay.monter(boite, { charger: (options) => appel("replay", options), chargerCauses: async (seq) => (await appel("replay", { seq })).causes }),
+    })],
     memoire: ["Mémoire", (boite, appel) => {
       memoire.monter(boite, {
         ajouter: (version, saisie) => appel("memoryAdd", { version, saisie }),
@@ -58,7 +63,8 @@ export function panneaux({ barre, main, agir, erreur, rafraichir, retenir = () =
       equipe.monter(boite, {
         create: puis("teamCreate", (role) => ({ role })), update: puis("teamUpdate", (id, role) => ({ id, role })),
         remove: puis("teamRemove", (id) => ({ id })), duplicate: puis("teamDuplicate", (id) => ({ id })),
-        assign: puis("teamAssign", (task, id) => ({ task, id })),
+        previewAssign: (task, id) => appel("teamAssignPreview", { task, id }),
+        assign: puis("teamAssign", (task, id, token) => ({ task, id, token })),
       });
       const dessiner = siChange(equipe.dessiner);
       return { actualiser: async () => dessiner(vue.equipe) };
@@ -72,6 +78,10 @@ export function panneaux({ barre, main, agir, erreur, rafraichir, retenir = () =
       boite.addEventListener("mesures:plafond", plafond);
       const horloge = setInterval(() => { if (!boite.hidden) actualiser().catch(() => {}); }, 5000);
       return { actualiser, demonter: () => { clearInterval(horloge); boite.removeEventListener("mesures:plafond", plafond); } };
+    }],
+    bilan: ["Bilan", (boite, appel) => {
+      const dessiner = siChange(bilan.monter(boite));
+      return { actualiser: async () => dessiner(await appel("bilan")) };
     }],
     terminal: ["Terminal", ouvrirTerminaux],
   };

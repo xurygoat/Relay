@@ -56,7 +56,11 @@ const descriptions: Record<string, Description> = {
   "agent.message": ["demandes", "Réponse de l’agent", champ("text")],
   "agent.activity": ["lancements", "Activité de l’agent", champ("text")],
   "task.created": ["changements", "Tâche créée", champ("contract")],
-  "plan.proposed": ["plans", "Plan proposé", (d) => detail({ Plan: d.planId, Demande: d.request, Résumé: d.summary })],
+  "plan.proposed": ["plans", "Plan proposé", (d) => detail({
+    Plan: d.planId, Demande: d.request, Résumé: d.summary,
+    "Choix des modèles": d.tasks?.flatMap((t: { taskId: string; contract?: { agent: unknown; reviewer?: unknown } }) =>
+      t.contract ? [{ tâche: t.taskId, agent: t.contract.agent, vérificateur: t.contract.reviewer }] : []),
+  })],
   "plan.edited": ["plans", "Plan modifié", (d) => detail({
     Plan: d.planId, Tâches: d.tasks?.map((task: { taskId: string; contract: unknown }) => ({
       tâche: task.taskId, contrat: task.contract,
@@ -67,12 +71,16 @@ const descriptions: Record<string, Description> = {
   })],
   "plan.decided": ["plans", "Décision sur le plan", (d) => detail({ Plan: d.planId, Décision: d.decision === "accepted" ? "accepté" : d.decision === "refused" ? "refusé" : d.decision })],
   "contract.proposed": ["changements", "Contrat proposé", champ("contract")],
-  "contract.accepted": ["autorisations", "Contrat accepté", (d) => detail({ Version: d.version, ...(d.handover ? { Passation: "acceptée" } : {}) })],
+  "contract.accepted": ["autorisations", "Contrat accepté", (d) => detail({
+    Version: d.version, ...(d.handover ? { Passation: "acceptée" } : {}),
+    "Nouvel essai": d.routingRole === "review" ? d.routingContract?.reviewer : d.routingContract?.agent,
+  })],
   "task.changed": ["changements", "État de la tâche modifié", champ("detail")],
   "launch.refused": ["erreurs", "Lancement refusé", champ("code")],
   "run.starting": ["lancements", "Lancement engagé", (d) => detail({
     Agent: d.agent?.name, Outil: d.agent?.tool, Rôle: d.role === "work" ? "travail" : d.role === "review" ? "vérification" : d.role === "plan" ? "planification" : d.role === "reply" ? "réponse à un agent" : d.role,
     "Version du contrat": d.contractVersion || undefined, "Isolation vérifiée": d.protectionVerified, "Limite de la protection": d.protectionDetail,
+    Modèle: d.agent?.model, Effort: d.agent?.effort, Choix: d.agent?.routingReason, Quota: d.quotaWarning,
     Motif: d.retry === true ? "Nouvel essai automatique" : undefined,
   })],
   "run.spawned": ["lancements", "Processus lancé", (d) => detail({ PID: d.pid })],
@@ -84,7 +92,7 @@ const descriptions: Record<string, Description> = {
     Entrée: d.tokens?.input, Sortie: d.tokens?.output,
     "Lecture du cache": d.tokens?.cacheRead, "Écriture du cache": d.tokens?.cacheWrite,
   })],
-  "quota.reported": ["lancements", "Quota déclaré", (d) => detail({ Outil: d.tool, Mesures: d.quota?.windows, Relevé: d.quota?.at })],
+  "quota.reported": ["lancements", "Quota déclaré", (d) => detail({ Outil: d.tool, Mesures: d.quota?.windows, Relevé: d.quota?.at, Alerte: d.warning })],
   "action.requested": ["autorisations", "Autorisation demandée", (d) => detail({
     Action: d.request?.kind, Cible: d.request?.target, Décision: d.verdict === "deny" ? "refusée" : d.verdict, Aperçu: d.request?.preview,
   })],

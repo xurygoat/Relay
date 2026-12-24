@@ -3,7 +3,8 @@ import { normalizeRelative } from "./paths.ts";
 import { validateCommand } from "./check-runner.ts";
 
 const filled = (v: unknown): v is string => typeof v === "string" && v.trim() !== "";
-const agentOk = (a: any) => a && filled(a.name) && filled(a.tool);
+const agentOk = (a: any) => a && filled(a.name) && filled(a.tool) &&
+  (a.effort === undefined || ["low", "medium", "high"].includes(a.effort));
 
 /** Renvoie les champs manquants ou invalides. Une liste vide veut dire « complet ». */
 export function missingFields(c: Contract): string[] {

@@ -24,6 +24,9 @@ import type { SaisieMemoire } from "./memory.ts";
 import { confirm, confirmation, parseIntent, simplePhrase, toCall, type CommandView, type Confirmation } from "./commands.ts";
 import { CodexAdapter, PROBE_ADDRESS, isAddress } from "./codex.ts";
 import type { CodexModel } from "./codex-models.ts";
+import { bilan } from "./bilan.ts";
+import { causesReplay, rejouer } from "./replay.ts";
+import { AUTOMATIQUE, DEFAUT_OUTIL } from "./routing.ts";
 import { attach, parseMessage } from "./mentions.ts";
 import { archiveProject, createProject, projectStatus, relocateProject, renameProject, restoreProject, type ProjectEntry } from "./projects.ts";
 import { randomUUID } from "node:crypto";
@@ -31,7 +34,7 @@ import { redact } from "./redact.ts";
 
 interface Config { projects: ProjectEntry[]; tool: string; model: string; address?: string }
 
-export const MODELS = ["haiku", "sonnet", "opus"];
+export const MODELS = [AUTOMATIQUE, "haiku", "sonnet", "opus"];
 const LABELS: Record<string, string> = { claude: "Claude Code", codex: "Codex", simulation: "Simulation" };
 const FEED = 400;
 /** États où une copie a des points de retour utilisables. */
@@ -183,6 +186,7 @@ export class App {
         assign: (name, c) => { const team = this.team(id), r = team.roles.find((x) => x.name === name && x.kind === "work"); return r ? assign(team, c, r.id) : c; },
         colleagues: (c, agent) => this.colleagues(id, c, agent),
         arbiter: (agent) => this.arbiter(id, agent),
+        modeles: () => this.disconnected.has("codex") ? null : this.shownModels,
         mission: (name) => { const r = this.team(id).roles.find((x) => x.name === name); return r && missionText(r); },
         onEvent: (ev) => { this.notify({ t: "change", project: id }); this.after(id, ev); },
         onChecks: () => void this.tick(id),
@@ -214,7 +218,7 @@ export class App {
 
   private agent(id: string): AgentRef {
     const atlas = this.team(id).roles.find((r) => r.id === "atlas")!;
-    return { name: ATLAS.name, tool: this.config.tool, ...(atlas.model ? { model: atlas.model } : {}) };
+    return { name: ATLAS.name, tool: this.config.tool, ...(atlas.model !== undefined ? { model: atlas.model } : {}) };
   }
 
   /** Les vrais outils installés. La simulation reste seule quand X la choisit. */
@@ -325,7 +329,7 @@ export class App {
       if (r.id !== "atlas") return r;
       const { model: saved, ...rest } = r;
       const chosen = tool === "claude" ? model : tool === "codex" && r.tool === tool ? saved : undefined;
-      return { ...rest, tool, ...(chosen ? { model: chosen } : {}) };
+      return { ...rest, tool, ...(chosen !== undefined ? { model: chosen } : {}) };
     }) };
   }
 
@@ -338,18 +342,22 @@ export class App {
   private modelsNow(id: string) {
     const asked = this.codexModels();
     if (!asked) return null;
-    void asked.then((m) => {
-      if (m === this.shownModels) return;
-      this.shownModels = m;
-      this.notify({ t: "change", project: id });
-    });
+    void this.keepModels(id, asked);
     return this.shownModels;
+  }
+
+  private async keepModels(id: string, asked = this.codexModels()) {
+    const m = await Promise.resolve(asked).catch(() => null);
+    if (m === this.shownModels) return;
+    this.shownModels = m;
+    this.notify({ t: "change", project: id });
   }
 
   private async checkRoleModel(input: unknown) {
     const role = input as { tool?: unknown; model?: unknown } | null;
     if (role?.tool !== "codex" || typeof role.model !== "string" || !role.model.trim()) return;
     const model = role.model.trim();
+    if (model === AUTOMATIQUE || model === DEFAUT_OUTIL) return;
     const models = await this.codexModels();
     if (!models?.some((m) => m.model === model)) {
       throw new Refused("team", models
@@ -377,18 +385,20 @@ export class App {
     const helpers = ready.filter((r) => r.name !== agent.name).map((r) => {
       // Un rôle déjà nommé dans le contrat garde l'outil que X y a accepté.
       const named = [c.agent, c.reviewer].find((a) => a?.name === r.name);
-      return { name: r.name, mission: r.mission, agent: named ?? { name: r.name, tool: r.tool!, ...(r.model ? { model: r.model } : {}) } };
+      const inherited = team.tools.find((t) => t.tool === r.tool)?.model;
+      const model = r.model ?? (inherited === AUTOMATIQUE ? inherited : undefined);
+      return { name: r.name, mission: r.mission, agent: named ?? { name: r.name, tool: r.tool!, ...(model !== undefined ? { model } : {}) } };
     }).filter((h) => (h.agent.tool === "simulation") === simulated);
     const successors = ready.filter((r) => r.kind === "work" && r.name !== c.agent.name).flatMap((r) => {
       try { return [{ name: r.name, contract: assign(team, c, r.id) }]; } catch { return []; }
     });
     // Le même rôle peut aussi continuer avec un autre outil.
-    const { model: _previousModel, ...sameRole } = c.agent;
+    const { model: _model, effort: _effort, routingReason: _reason, automatic: _auto, ...sameRole } = c.agent;
     const role = team.roles.find((r) => r.id === sameRole.teamRoleId);
     for (const t of team.tools) {
       if (t.tool === c.agent.tool) continue;
-      const model = role?.tool === t.tool ? role.model : t.model;
-      successors.push({ name: `${c.agent.name} avec ${t.label}`, contract: { ...c, agent: { ...sameRole, tool: t.tool, ...(model ? { model } : {}) } } });
+      const model = role?.tool === t.tool ? role.model ?? (t.model === AUTOMATIQUE ? t.model : undefined) : t.model;
+      successors.push({ name: `${c.agent.name} avec ${t.label}`, contract: { ...c, agent: { ...sameRole, tool: t.tool, ...(model !== undefined ? { model } : {}) } } });
     }
     return { helpers, successors };
   }
@@ -398,7 +408,8 @@ export class App {
   private updateRole(id: string, role: string, input: any) {
     const next = updateRole(this.team(id), role, input);
     if (role === "atlas") {
-      if (input.tool !== this.config.tool || (input.tool === "claude" && input.model !== this.config.model)) this.setTool(String(input.tool), input.tool === "claude" ? String(input.model) : this.config.model);
+      const model = input.tool === "claude" ? input.model || this.config.model : this.config.model;
+      if (input.tool !== this.config.tool || model !== this.config.model) this.setTool(String(input.tool), model);
     }
     this.saveTeam(id, next);
   }
@@ -460,10 +471,12 @@ export class App {
     switch (name) {
       case "ask": {
         const text = String(a.text ?? "");
-        const { recipient } = parseMessage(text, this.team(id).roles.map((r) => r.name));
+        const { roles } = this.team(id);
+        const { recipient } = parseMessage(text, roles.map((r) => r.name));
         const files = attach(dir, Array.isArray(a.files) ? a.files.map(String) : []).map((f) => ({ path: f.path, sha256: f.sha256 }));
         this.cards.delete(id);
         try {
+          if (roles.some((r) => r.tool === "codex" && r.model === AUTOMATIQUE) && this.tools().some((t) => t.tool === "codex")) await this.keepModels(id);
           await e.askAtlas(USER, text, this.agent(id), this.tools(), { files, ...(recipient !== "Atlas" ? { to: recipient } : {}), targets: this.targets(id, e) });
         } catch (x) {
           // Atlas ne peut pas répondre : quelques phrases simples restent possibles, avec la même carte à confirmer.
@@ -488,7 +501,7 @@ export class App {
       case "stopAtlas": e.stopAtlas(USER); return;
       case "acceptPlan": {
         const plan = e.state.plans.find((p) => p.id === a.plan);
-        e.acceptPlan(USER, String(a.plan));
+        e.acceptPlan(USER, String(a.plan), a.versions);
         // « Accepter et lancer » : X lance la première tâche possible. Les suivantes attendent selon le mode.
         const first = plan!.taskIds.find((t) => e.state.tasks[t]!.state === "ready" && e.state.tasks[t]!.contracts.at(-1)!.dependencies.every((d) => e.state.tasks[d]?.state === "validated"));
         if (first && e.state.mode === "manual") await e.launch(USER, first);
@@ -498,6 +511,11 @@ export class App {
       case "removePlanTask": e.removePlanTask(USER, String(a.plan), task); return;
       case "refusePlan": e.refusePlan(USER, String(a.plan)); return;
       case "launch": await e.launch(USER, task, e.state.tasks[task]?.state === "to_verify" ? "review" : "work"); return;
+      case "acceptRoutingRetry": {
+        const role = e.acceptRoutingRetry(USER, task, String(a.token ?? ""));
+        if (e.state.mode === "manual" && !e.state.paused && (role === "work" || e.state.tasks[task]?.state === "to_verify")) await e.launch(USER, task, role);
+        return;
+      }
       case "stop": await e.stop(USER, task); return;
       case "cancel": e.cancel(USER, task); return;
       case "restart": e.restart(USER, task); return;
@@ -546,7 +564,7 @@ export class App {
       case "exchangeAnswer": e.answerExchange(USER, String(a.exchange), { text: String(a.text ?? ""), ...(a.winner === "opener" || a.winner === "colleague" ? { winner: a.winner } : {}) }); return;
       case "exchangeCap": e.setExchangeCap(USER, Number(a.perTask)); return;
       case "handoverAccept": case "handoverRefuse":
-        if (name === "handoverAccept") e.acceptHandover(USER, task, String(a.handover)); else e.refuseHandover(USER, task, String(a.handover));
+        if (name === "handoverAccept") e.acceptHandover(USER, task, String(a.handover), a.token); else e.refuseHandover(USER, task, String(a.handover));
         if (!e.state.paused) await e.launch(USER, task);
         return;
       case "cap": e.setCap(USER, { launches: Number(a.launches), workMs: Number(a.minutes) * 60_000 }); return;
@@ -561,7 +579,7 @@ export class App {
 
       case "memory": return e.memoryView();
       case "memoryAdd": return e.addMemory(USER, String(a.version), entry(a.saisie));
-      case "memoryFix": return e.fixMemory(USER, String(a.version), String(a.id), entry(a.saisie));
+      case "memoryFix": return e.fixMemory(USER, String(a.version), String(a.id), { ...entry(a.saisie), ...(typeof a.saisie?.epinglee === "boolean" ? { epinglee: a.saisie.epinglee } : {}) });
       case "memoryDrop": return e.dropMemory(USER, String(a.version), String(a.id));
       case "memoryAccept": return e.acceptMemory(USER, String(a.version), String(a.id));
       case "memoryRefuse": return e.refuseMemory(USER, String(a.id));
@@ -581,6 +599,10 @@ export class App {
         return a.export === true ? { texte: exportText(page.rows) } : page;
       }
 
+      case "bilan": return bilan(e.state, e.events);
+      case "replay":
+        if (a.seq !== undefined) return { causes: causesReplay(e.events, Number(a.seq)) };
+        return rejouer(e.events, typeof a.taskId === "string" && a.taskId ? a.taskId : undefined, Number.isSafeInteger(a.avant) && a.avant > 0 ? a.avant : undefined);
       case "measures": {
         const root = { pid: this.relayRoot, createdFrom: 0, createdThrough: Date.now() };
         // Sous Windows seulement : ailleurs, la mémoire du PC est « non disponible ».
@@ -602,12 +624,18 @@ export class App {
       case "teamUpdate": await this.checkRoleModel(a.role); this.updateRole(id, String(a.id), a.role); return;
       case "teamRemove": this.saveTeam(id, removeRole(this.team(id), String(a.id))); return;
       case "teamDuplicate": this.saveTeam(id, duplicateRole(this.team(id), String(a.id))); return;
-      case "teamAssign": {
+      case "teamAssignPreview": case "teamAssign": {
         const t = e.state.tasks[task];
         if (!t) throw new Refused("unknown_task", TEXTS.unknown_task);
         const version = t.acceptedVersion || (t.state === "draft" ? t.contracts.length : 0);
         if (!version) throw new Refused("bad_state", TEXTS.bad_state);
-        e.reassign(USER, task, assign(this.team(id), t.contracts[version - 1]!, String(a.id)));
+        const team = this.team(id), before = t.contracts[version - 1]!;
+        const contract = e.routeContract(assign(team, before, String(a.id)));
+        const agent = team.roles.find((r) => r.id === a.id)?.kind === "review" ? contract.reviewer! : contract.agent;
+        const token = e.routingToken(task, contract);
+        if (name === "teamAssignPreview") return { token, agent };
+        if ((a.token !== undefined || agent.automatic && t.state !== "draft") && token !== a.token) throw new Refused("stale", TEXTS.stale);
+        e.reassign(USER, task, contract);
         return;
       }
 
@@ -657,8 +685,11 @@ export class App {
     const tasks = Object.values(s.tasks).map((t) => {
       const c = t.contracts.at(-1)!;
       const run = Object.values(s.runs).filter((r) => r.taskId === t.id && r.role !== "reply").at(-1);
+      const handover = t.state === "paused" && t.handover?.status === "proposed" ? t.handover : null;
+      const route = handover?.id ? e.handoverRouting(t.id, handover.id) : undefined;
       return {
         id: t.id, state: t.state, label: STATES[t.state], reason: t.reason, objective: c.objective, scope: c.scope, rights: c.rights,
+        version: t.contracts.length, routingRetry: e.retryRouting(t.id),
         criteria: c.criteria, risky: c.verification === "risky", toReview: t.state === "to_verify" && e.needsReview(t), dependencies: c.dependencies,
         sameFiles: c.dependencies.filter((d) => s.tasks[d] && overlap(s.tasks[d]!.contracts.at(-1)!.scope, c.scope)),
         waitsFor: c.dependencies.filter((d) => s.tasks[d]?.state !== "validated"),
@@ -670,7 +701,8 @@ export class App {
         checkIsolation: t.checkIsolation?.contractVersion === t.acceptedVersion ? t.checkIsolation : undefined,
         checksWithoutIsolation: e.isChecking(t.id) ? [] : e.checksWithoutIsolation(t),
         review: t.evidence.filter((x) => x.kind === "review").at(-1),
-        tell: e.tellable(t.id), exchange: exchanges.get(t.id) ?? null, talks: s.exchangeCap - e.talksLeft(t.id), handover: t.state === "paused" && t.handover?.status === "proposed" ? t.handover : null,
+        tell: e.tellable(t.id), exchange: exchanges.get(t.id) ?? null, talks: s.exchangeCap - e.talksLeft(t.id),
+        handover: handover && { ...handover, ...(route ? { token: route.token, agent: route.contract.agent } : {}) },
         uncertain: e.uncertainActions(t.id).map((a) => ({ id: a.id, kind: a.request.kind, target: a.request.target })),
         programMaybeAlive: t.state === "uncertain" && run?.ended?.outcome === "crash",
         outside: ["ready", "failed", "paused", "awaiting_approval", "interrupted"].includes(t.state) ? e.outsideWishes(t.id) : [],
@@ -714,7 +746,11 @@ export class App {
         return line("plan", d.summary, { plan: d.planId, decided: p?.decided, tasks: p?.taskIds ?? [] });
       }
       case "atlas.report": return line("agent", d.text);
-      case "run.starting": return d.role === "plan" || d.role === "reply" ? [] : line("note", d.role === "review" ? `${d.agent.name} vérifie ${d.taskId}` : `${d.agent.name} commence ${d.taskId}`);
+      case "quota.reported": return d.warning ? line("alert", d.warning) : [];
+      case "run.starting": return [
+        ...(d.role === "plan" || d.role === "reply" ? [] : line("note", d.role === "review" ? `${d.agent.name} vérifie ${d.taskId}` : `${d.agent.name} commence ${d.taskId}`)),
+        ...(d.quotaWarning ? line("alert", d.quotaWarning) : []),
+      ];
       case "action.requested": {
         const target = this.short(e, d.taskId, d.request.target);
         if (d.verdict === "deny") return line("alert", `${ev.actor.name} n'a pas pu modifier ${target}. ${d.reason}.`);

@@ -106,6 +106,7 @@ export function toContracts(plan: any, atlas: AgentRef, offset: number, tools: T
       scope: scopeOf(t?.perimetre, who),
       ...agents(explicit ? findTool(tool, known, who) : own, t?.risquee === true, known),
     };
+    if (t?.simple === true && draft.verification === "normal") draft.verification = "small";
     if (explicit) explicitTools.add(draft.agent);
     return draft;
   });
@@ -188,7 +189,7 @@ export function editPlan(tasks: PlannedTask[], taskId: string, change: TaskChang
       const usual = team?.roles.find((r) => r.id === "vega")?.name ?? base.reviewer?.name;
       const added = base.reviewer && { ...base.reviewer, name: c.reviewer?.name ?? (agent.name === usual ? "Nova" : usual!) };
       const reviewer = added && (kept ? c.reviewer! : team ? tuned(team, added) : added);
-      people = { agent, verification: base.verification, ...(reviewer ? { reviewer } : {}) };
+      people = { agent, verification: change.risky === undefined ? c.verification : base.verification, ...(reviewer ? { reviewer } : {}) };
     }
     const { reviewer: _old, ...rest } = c;
     return { taskId, contract: {

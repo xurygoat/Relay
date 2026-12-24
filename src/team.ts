@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import type { ToolInfo } from "./adapter.ts";
 import { teamRightMissing, teamRoleChanged, teamUnreadable } from "./texts.ts";
 import { Refused } from "./types.ts";
+import { AUTOMATIQUE } from "./routing.ts";
 import type { AgentRef, Contract, Right, Role } from "./types.ts";
 
 export interface TeamRole {
@@ -72,7 +73,8 @@ function defaults(tools: readonly ToolInfo[]): Team {
     tools,
     roles: START.map((role) => {
       const tool = role.kind === "review" ? tools.find((item) => item.tool !== tools[0]?.tool) ?? tools[0] : tools[0];
-      return { ...role, rights: [...role.rights], tool: tool?.tool ?? null, ...(tool?.model ? { model: tool.model } : {}) };
+      const model = tool?.model;
+      return { ...role, rights: [...role.rights], tool: tool?.tool ?? null, ...(model && model !== AUTOMATIQUE ? { model } : {}) };
     }),
   };
 }
@@ -184,7 +186,7 @@ export function tuned(team: Team, agent: AgentRef): AgentRef {
   const role = team.roles.find((item) => item.kind !== "plan" && key(item.name) === key(agent.name));
   if (!role) return agent;
   const model = modelOf(team, role, agent.tool);
-  return { name: role.name, tool: agent.tool, teamRoleId: role.id, ...(model ? { model } : {}) };
+  return { name: role.name, tool: agent.tool, teamRoleId: role.id, ...(model !== undefined ? { model } : {}) };
 }
 
 export function assign(team: Team, contract: Contract, roleId: string, chosen?: Pick<AgentRef, "tool">): Contract {
@@ -199,7 +201,7 @@ export function assign(team: Team, contract: Contract, roleId: string, chosen?: 
     if (missing) throw refuse(teamRightMissing(role.name, missing) + ".");
   }
   const model = modelOf(team, role, tool);
-  const agent: AgentRef = { name: role.name, tool, teamRoleId: role.id, ...(model ? { model } : {}) };
+  const agent: AgentRef = { name: role.name, tool, teamRoleId: role.id, ...(model !== undefined ? { model } : {}) };
   const proposal = structuredClone(contract);
   if (role.kind === "review") proposal.reviewer = agent;
   else proposal.agent = agent;

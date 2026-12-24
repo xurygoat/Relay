@@ -1,3 +1,6 @@
+import { agentChoice, INHERIT, modelLabel } from "./choix-modele.js";
+
+const AUTRE = "__autre__", CLAUDE = [["haiku", "Haiku"], ["sonnet", "Sonnet"], ["opus", "Opus"]];
 const droits = [
   ["write", "Modifier les fichiers", "modifier les fichiers"],
   ["test", "Lancer les tests", "lancer les tests"],
@@ -94,10 +97,8 @@ export function monter(racine, actions) {
   const ligneOutil = element("div", undefined, formulaire);
   ligneOutil.classList.add("equipe-grille");
   const outil = champ(ligneOutil, "Outil", "select");
-  const modele = champ(ligneOutil, "Modèle (facultatif)", "input", 120);
-  modele.placeholder = "Laisse vide pour le modèle habituel de l’outil";
-
   const choixModele = champ(ligneOutil, "Modèle", "select");
+  const modele = champ(ligneOutil, "Nom du modèle", "input", 120);
   const etatModeles = element("p", "Liste des modèles Codex non disponible.", ligneOutil);
 
   const mission = champ(formulaire, "Mission", "textarea", 500);
@@ -132,11 +133,28 @@ export function monter(racine, actions) {
   const noteAffectation = element("p", "", affectation);
   noteAffectation.classList.add("equipe-note");
   noteAffectation.hidden = true;
+  const choixAffectation = element("p", "", affectation);
+  choixAffectation.classList.add("equipe-note");
   const actionsAffectation = element("div", undefined, affectation);
   actionsAffectation.classList.add("equipe-actions-form");
   const proposer = element("button", "Proposer l’affectation", actionsAffectation);
   proposer.type = "submit";
   tache.required = affecte.required = true;
+  const confirmer = bouton(actionsAffectation, "Confirmer l’affectation", () => {
+    const p = proposition;
+    if (!p || p.task !== tache.value || p.id !== affecte.value) return;
+    effacer();
+    void lancer(() => actions.assign(p.task, p.id, p.token), "Affectation enregistrée pour la tâche " + p.task + ".");
+  });
+  let proposition;
+  function effacer() {
+    proposition = undefined;
+    confirmer.hidden = choixAffectation.hidden = true;
+    proposer.hidden = false;
+  }
+  effacer();
+  tache.addEventListener("change", effacer);
+  affecte.addEventListener("change", effacer);
   const videAffectation = element("p", "Aucune tâche modifiable pour proposer une affectation.", blocAffectation);
   videAffectation.classList.add("equipe-note");
 
@@ -185,20 +203,35 @@ export function monter(racine, actions) {
     outil.value = valeur;
   }
 
+  /** Ce que donne un rôle sans modèle choisi : le réglage général de son outil. */
+  function general(tool) {
+    const m = donnees.tools.find((t) => t.tool === tool)?.model;
+    return m ? modelLabel(m) : "";
+  }
+
+  function choisi() {
+    return choixModele.value === AUTRE ? modele.value.trim() : choixModele.value;
+  }
+
+  function saisirModele() {
+    modele.parentElement.hidden = modele.disabled = choixModele.disabled || choixModele.value !== AUTRE;
+    modele.required = !modele.disabled;
+  }
+
   function modeles(valeur) {
-    const codex = outil.value === "codex";
-    modele.parentElement.hidden = modele.disabled = codex;
-    choixModele.parentElement.hidden = choixModele.disabled = !codex;
+    const codex = outil.value === "codex", defaut = general(outil.value);
+    choixModele.parentElement.hidden = choixModele.disabled = !codex && outil.value !== "claude";
     etatModeles.hidden = !codex || Boolean(donnees.codexModels?.length);
-    if (!codex) {
-      modele.value = valeur;
-      return;
-    }
-    const choix = (donnees.codexModels ?? []).map(({ model, label }) => [model, label]);
-    const manque = valeur && !choix.some(([id]) => id === valeur);
-    options(choixModele, [["", "Modèle par défaut"], ...choix, ...(manque ? [[valeur, valeur + " (non disponible)"]] : [])]);
-    if (manque) choixModele.lastElementChild.disabled = true;
-    choixModele.value = valeur;
+    const connus = codex ? (donnees.codexModels ?? []).map(({ model, label }) => [model, label]) : CLAUDE;
+    const choix = [[INHERIT, "Réglage général" + (defaut ? " (" + defaut + ")" : "")], ["auto", modelLabel("auto")],
+      ["__default__", modelLabel("")], ...connus, ...(codex ? [] : [[AUTRE, "Autre modèle…"]])];
+    const manque = valeur && valeur !== AUTRE && !choix.some(([id]) => id === valeur);
+    if (manque && codex) choix.push([valeur, valeur + " (non disponible)"]);
+    options(choixModele, choix);
+    if (manque && codex) choixModele.lastElementChild.disabled = true;
+    if (manque && !codex) modele.value = valeur;
+    choixModele.value = manque && !codex ? AUTRE : valeur;
+    saisirModele();
   }
 
   function editer(role, focus = false) {
@@ -212,7 +245,8 @@ export function monter(racine, actions) {
     genre.value = role?.kind ?? "work";
     genre.disabled = Boolean(role && depart.includes(role.id));
     outils(role ? role.tool ?? "" : donnees.tools[0]?.tool ?? "");
-    modeles(role?.model ?? "");
+    modele.value = "";
+    modeles(role?.model || INHERIT);
     // Un nouveau rôle de développement peut modifier les fichiers, comme quand on le demande par une phrase.
     for (const entree of cases) entree.checked = role?.rights.includes(entree.value) ?? entree.value === "write";
     montrerDroits();
@@ -279,11 +313,11 @@ export function monter(racine, actions) {
         : role.tool || "non disponible";
       const ligneOutil = meta(metas, "Outil :", texteOutil, info ? undefined : "equipe-alerte");
       if (!info && role.tool) element("span", "Outil non installé ou indisponible", ligneOutil);
-      const modeleChoisi = role.tool === "codex"
-        ? role.model
-          ? donnees.codexModels?.find(({ model }) => model === role.model)?.label ?? role.model + " (non disponible)"
-          : "Modèle par défaut"
-        : role.model || info?.model;
+      const modeleChoisi = !role.model ? general(role.tool)
+        : role.model === "auto" ? modelLabel("auto")
+        : role.model === "__default__" ? modelLabel("")
+        : role.tool === "codex" ? donnees.codexModels?.find(({ model }) => model === role.model)?.label ?? role.model + " (non disponible)"
+        : modelLabel(role.model);
       meta(metas, "Modèle :", modeleChoisi || "celui habituel de l’outil");
       element("p", decrireDroits(role), ligne).classList.add("equipe-droits-texte");
 
@@ -307,15 +341,17 @@ export function monter(racine, actions) {
   });
 
   genre.addEventListener("change", montrerDroits);
-  outil.addEventListener("change", () => modeles(outil.value === "codex" || modele.disabled ? "" : modele.value));
+  outil.addEventListener("change", () => modeles(["auto", "__default__"].includes(choixModele.value) ? choixModele.value : INHERIT));
+  choixModele.addEventListener("change", saisirModele);
   formulaire.addEventListener("submit", (event) => {
     event.preventDefault();
+    const selection = choixModele.disabled ? INHERIT : choisi();
     const role = {
       name: nom.value,
       mission: mission.value,
       kind: genre.value,
       tool: outil.value || null,
-      model: choixModele.disabled ? modele.value.trim() : choixModele.value,
+      ...(selection === INHERIT ? {} : { model: selection }),
       rights: genre.value === "work" ? cases.filter((c) => c.checked).map((c) => c.value) : [],
     };
     const estEdition = Boolean(edition);
@@ -329,13 +365,24 @@ export function monter(racine, actions) {
   });
   affectation.addEventListener("submit", (event) => {
     event.preventDefault();
-    if (!tache.value || !affecte.value) return;
-    const idTache = tache.value;
-    const idRole = affecte.value;
-    void lancer(
-      () => actions.assign(idTache, idRole),
-      "Affectation proposée pour la tâche " + idTache + ".",
-    );
+    const task = tache.value, id = affecte.value;
+    if (!task || !id) return;
+    effacer();
+    void lancer(async () => {
+      const p = await actions.previewAssign(task, id);
+      if (task !== tache.value || id !== affecte.value) return;
+      // Un modèle choisi par X n'a pas à être confirmé : seul le choix de Relay l'est.
+      if (!p.agent.automatic) {
+        await actions.assign(task, id, p.token);
+        afficherMessage("Affectation enregistrée pour la tâche " + task + ".");
+        return;
+      }
+      proposition = { task, id, token: p.token };
+      const noms = Object.fromEntries(donnees.tools.map((t) => [t.tool, t.label]));
+      choixAffectation.textContent = p.agent.name + ", avec " + [agentChoice(p.agent, noms), p.agent.routingReason].filter(Boolean).join(". ");
+      confirmer.hidden = choixAffectation.hidden = false;
+      proposer.hidden = true;
+    }, "");
   });
 
   editer();
@@ -344,7 +391,7 @@ export function monter(racine, actions) {
     if (edition && !donnees.roles.some((r) => r.id === edition)) editer();
     if (confirmation && !donnees.roles.some((r) => r.id === confirmation)) confirmation = undefined;
     outils(premierDessin ? donnees.tools[0]?.tool ?? "" : outil.value);
-    modeles(choixModele.disabled ? modele.value : choixModele.value);
+    modeles(choixModele.disabled ? INHERIT : choixModele.value);
     premierDessin = false;
     rendreListe();
 

@@ -5,10 +5,10 @@ import { fileURLToPath } from "node:url";
 import { Refused } from "./types.ts";
 import type { App } from "./app.ts";
 
-const SCREENS = ["equipe", "fichiers", "journal", "memoire", "mesures", "reglages", "terminal", "timeline"];
+const SCREENS = ["bilan", "equipe", "fichiers", "journal", "memoire", "mesures", "reglages", "replay", "terminal", "timeline"];
 const FILES: Record<string, [string, string]> = {
   "/": ["index.html", "text/html"],
-  ...Object.fromEntries(["app", "pont", "plan", "panneaux", "points", "commit", "composer", "mentions", "terminal-ecran", ...SCREENS].map((n) => [`/${n}.js`, [`${n}.js`, "text/javascript"]])),
+  ...Object.fromEntries(["app", "pont", "plan", "choix-modele", "panneaux", "points", "commit", "composer", "mentions", "terminal-ecran", ...SCREENS].map((n) => [`/${n}.js`, [`${n}.js`, "text/javascript"]])),
   ...Object.fromEntries(["style", "panneaux", "mentions", ...SCREENS].map((n) => [`/${n}.css`, [`${n}.css`, "text/css"]])),
 };
 const MAX_BODY = 1_000_000;

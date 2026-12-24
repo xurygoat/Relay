@@ -6,6 +6,25 @@ Chaque version reste dans [sa branche](https://github.com/xurygoat/Relay/branche
 >
 > **Versions 0.1.0 à 0.3.0 :** lance les tests seulement avec `npm test`. La commande `node --test` seule peut aussi lancer un essai avec un vrai modèle, qui utilise ton quota Claude.
 
+## v0.8.0 : Modèle automatique, Replay, bilan des agents et mémoire enrichie
+
+- « Automatique » choisit le modèle et l'effort selon la tâche et les quotas connus. Le plan montre ce choix et sa raison avant l'accord. Un modèle choisi à la main passe toujours avant, et rien ne change tant que « Automatique » n'est pas sélectionné.
+- Après un échec, Relay peut proposer un nouvel essai avec un cran de plus. Il attend un clic.
+- Replay : chaque étape du projet dans l'ordre, avec l'état des tâches, les fichiers cités et les causes.
+- Bilan : pour chaque agent, les validations, refus, corrections, temps et tokens depuis le début du projet.
+- Mémoire : une entrée peut être épinglée, et chaque agent reçoit d'abord ce qui concerne sa tâche.
+- Corrigé : contour du champ « Demander une correction », pied de page à 150 %, hauteur du terminal.
+- Testé sous Windows, isolation réelle comprise : 668 tests, 667 réussis, aucun échec, 1 ignoré (liens symboliques). Seule la feuille de style du terminal a changé ensuite, essayée dans Relay.exe.
+
+Limites connues :
+
+- Le choix automatique n'a été essayé qu'avec des agents simulés. L'effort transmis aux vrais programmes n'a pas été contrôlé avec un vrai modèle.
+- Studio 3D, navigateur, images et planification, visibles sur les maquettes, n'existent pas encore.
+- Un test relancé sans isolation a tous les droits de l'utilisateur sur le PC.
+- Un secret écrit dans un fichier au nom ordinaire est lu par les modèles.
+- Un projet placé dans AppData avec un dossier `node_modules` n'a pas d'isolation prouvée.
+- Une version plus ancienne que la 0.8 peut ne pas relire les données créées par celle-ci : garder une copie du dossier de données avant de changer de version.
+
 ## v0.7.0 : Nouveau design d'après les maquettes
 
 - Les écrans sont dans la colonne de gauche, avec des icônes. Dans une petite fenêtre, il ne reste que les icônes.
